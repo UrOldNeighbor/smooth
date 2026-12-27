@@ -826,9 +826,22 @@ pub(crate) fn static_size(st: &State, ctx: Ctx) -> (f32, f32) {
     let layout = build_layout(st, BODY_WIDTH, false);
     let extras = recent_height(st) + apps_peek(st);
     let max = (ctx.h - SCREEN_GAP).max(0.0);
-    let room = (max - CHROME - extras).max(0.0);
-    let pins = pinned_height(st, &layout, room);
-    (640.0, (CHROME + pins + extras).min(max))
+    let full_room = (max - CHROME).max(0.0);
+    match st.cfg.search.start_height {
+        StartHeight::Auto => {
+            // Recent and All apps peek below the pins and take room from the growing grid.
+            let room = (full_room - extras).max(0.0);
+            let pins = pinned_height(st, &layout, room);
+            (640.0, (CHROME + pins + extras).min(max))
+        }
+        StartHeight::Fixed => {
+            // The chosen number of rows is the menu height. Recent and All apps live
+            // below the pins inside the scrolled body: the reserved rows are never
+            // reduced by them, and enabling them does not change the size of the menu.
+            let pins = pinned_height(st, &layout, full_room);
+            (640.0, (CHROME + pins).min(max))
+        }
+    }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -1421,6 +1434,80 @@ mod tests {
         assert_eq!(size(&small, ctx(1920.0, 2000.0)).1, menu_height(1));
         small.cfg.search.start_rows = 99;
         assert_eq!(size(&small, ctx(1920.0, 2000.0)).1, menu_height(10));
+    }
+
+    #[test]
+    fn fixed_rows_are_not_stolen_by_recent_and_all_apps() {
+        let mut items = vec![folder("f1", 8)];
+        items.extend(apps(25));
+        assert_eq!(items.len().div_ceil(COLS), 5);
+        let mut st = state(items);
+        st.cfg.search.recent = true;
+        st.recent = (0..6).map(|i| (format!("file{i}.txt"), format!("C:\\file{i}.txt"))).collect();
+        st.cfg.search.all_apps = true;
+        st.apps = (0..61).map(|i| smooth_platform::apps::App { id: format!("listed{i}"), name: format!("Listed {i}"), ..Default::default() }).collect();
+        st.cfg.search.start_height = StartHeight::Fixed;
+        st.cfg.search.start_rows = 6;
+        assert!(recent_height(&st) + apps_peek(&st) > 0.0);
+
+        // Six fixed rows are six rows: Recent and All apps neither shorten the menu
+        // nor reduce the pinned viewport, and they start right below the pinned grid.
+        let (_, h) = size(&st, ctx(1920.0, 2000.0));
+        assert_eq!(h, menu_height(6));
+        assert_eq!(size(&st, ctx(1920.0, 1080.0)).1, menu_height(6));
+        let layout = build_layout(&st, BODY_WIDTH, false);
+        assert_eq!(layout.pins_height, HEAD + 5.0 * TILE);
+        assert_eq!(body_total(&st, BODY_WIDTH), layout.pins_height + tail_height(&st));
+        assert!(body_total(&st, BODY_WIDTH) > h - CHROME, "Recent and All apps scroll below the fixed rows");
+
+        // Turning both sections off leaves the fixed menu at the same height.
+        st.cfg.search.recent = false;
+        st.cfg.search.all_apps = false;
+        assert_eq!(size(&st, ctx(1920.0, 2000.0)).1, menu_height(6));
+        assert_eq!(size(&st, ctx(1920.0, 1080.0)).1, menu_height(6));
+
+        // Ten chosen rows on 1080 still clamp to nine whole rows, not fewer because
+        // of the tail; the tail does not take space from the fixed pinned area.
+        st.cfg.search.recent = true;
+        st.cfg.search.all_apps = true;
+        st.cfg.search.start_rows = 10;
+        assert_eq!(size(&st, ctx(1920.0, 1080.0)).1, menu_height(9));
+        st.cfg.search.recent = false;
+        st.cfg.search.all_apps = false;
+        assert_eq!(size(&st, ctx(1920.0, 1080.0)).1, menu_height(9));
+
+        // With fewer pinned rows than the chosen number, the reserved empty rows are
+        // usable: Recent begins right after the last pinned row inside the same height.
+        let mut under = state(apps(2));
+        under.cfg.search.recent = true;
+        under.recent = (0..4).map(|i| (format!("f{i}.txt"), format!("C:\\f{i}.txt"))).collect();
+        under.cfg.search.all_apps = true;
+        under.apps = (0..8).map(|i| smooth_platform::apps::App { id: format!("a{i}"), name: format!("A{i}"), ..Default::default() }).collect();
+        under.cfg.search.start_height = StartHeight::Fixed;
+        under.cfg.search.start_rows = 3;
+        assert_eq!(size(&under, ctx(1920.0, 2000.0)).1, menu_height(3));
+        let layout = build_layout(&under, BODY_WIDTH, false);
+        assert_eq!(layout.pins_height, HEAD + TILE);
+        assert_eq!(body_total(&under, BODY_WIDTH), layout.pins_height + tail_height(&under));
+        assert_eq!(tail_height(&under), 34.0 + 2.0 * 48.0 + 34.0 + 2.0 * TILE);
+
+        // An open folder that fits inside the fixed rows also leaves the menu still
+        // when Recent and All apps are enabled.
+        let mut inside = vec![folder("f1", 8)];
+        inside.extend(apps(9));
+        let mut open = state(inside);
+        open.cfg.search.recent = true;
+        open.recent = (0..4).map(|i| (format!("f{i}.txt"), format!("C:\\f{i}.txt"))).collect();
+        open.cfg.search.all_apps = true;
+        open.apps = (0..8).map(|i| smooth_platform::apps::App { id: format!("a{i}"), name: format!("A{i}"), ..Default::default() }).collect();
+        open.cfg.search.start_height = StartHeight::Fixed;
+        open.cfg.search.start_rows = 5;
+        open.start_folder = Some("f1".into());
+        let (_, h) = size(&open, ctx(1920.0, 2000.0));
+        assert_eq!(h, menu_height(5));
+        let layout = build_layout(&open, BODY_WIDTH, false);
+        assert!(layout.pins_height < menu_height(5) - CHROME, "the open folder fits in the fixed rows");
+        assert_eq!(body_total(&open, BODY_WIDTH), layout.pins_height + tail_height(&open));
     }
 
     #[test]

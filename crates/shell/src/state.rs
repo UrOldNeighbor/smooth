@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Bar, Config, Island, TrayDrop};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -14,6 +14,7 @@ use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -345,6 +346,14 @@ pub enum Pill {
     Idle,
 }
 
+/// A tray icon being dragged. The settings change on drop.
+pub struct TrayDrag {
+    pub key: String,
+    /// Dragged from the bar rather than from a panel.
+    pub from_bar: bool,
+    pub to: TrayDrop,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -397,6 +406,7 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    pub tray_drag: Option<TrayDrag>,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -437,6 +447,17 @@ pub struct State {
 }
 
 impl State {
+    /// The bar with the current tray drag applied as a preview.
+    pub fn bar_shown(&self) -> Cow<'_, Bar> {
+        match &self.tray_drag {
+            Some(d) if d.to != TrayDrop::Keep => {
+                let mut bar = self.cfg.bar.clone();
+                bar.drop_tray(&d.key, &d.to);
+                Cow::Owned(bar)
+            }
+            _ => Cow::Borrowed(&self.cfg.bar),
+        }
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -483,6 +504,7 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            tray_drag: None,
             weather: None,
             towns: vec![],
             events: vec![],

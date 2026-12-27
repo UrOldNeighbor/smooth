@@ -29,11 +29,18 @@ pub(super) fn toggle_pin(key: String) -> Act {
 }
 
 pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
+    tray_spot(ui, i, q);
+    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+}
+
+/// The clickable and draggable area of an icon, without its picture.
+pub(super) fn tray_spot(ui: &mut Ui, i: usize, q: Rect) {
     let tip = tray_label(ui.st, i);
+    let key = ui.st.tray[i].pin_key.clone();
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+    s.drag = Some(key);
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)

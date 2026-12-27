@@ -8,7 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, Island, TrayDrop};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -38,6 +38,8 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    /// A tray icon being dragged. `State::tray_drag` has the details.
+    Tray,
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
@@ -138,6 +140,10 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
+                    (slot, Some(key)) if far > APP_DRAG && *slot != Slot::Bar(Island::Apps) => {
+                        let (slot, place) = (*slot, *place);
+                        self.lift_icon(n, slot, place, key);
+                    }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
@@ -176,7 +182,61 @@ impl App {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
+            Grab::Tray => self.drag_tray(),
             Grab::Window => {}
+        }
+    }
+
+    /// Start dragging a tray icon.
+    fn lift_icon(&mut self, n: usize, slot: Slot, place: Place, key: String) {
+        self.hide_tip();
+        self.squeeze(n, slot, false);
+        self.feel(n, slot, place, None);
+        self.point(n, None);
+        self.grab = Grab::Tray;
+        self.st.tray_drag = Some(TrayDrag { key, from_bar: slot == Slot::Bar(Island::Tray), to: TrayDrop::Keep });
+        self.dirty |= topic::TRAY | topic::VIEW;
+        self.drag_tray();
+    }
+    /// Move the dragged icon and preview where it would go.
+    fn drag_tray(&mut self) {
+        let Some(d) = &self.st.tray_drag else { return };
+        let (sx, sy) = self.last;
+        let inside = |s: &&crate::overlay::Overlay| (s.m.x..s.m.x + s.m.w).contains(&sx) && (s.m.y..s.m.y + s.m.h).contains(&sy);
+        let to = match self.screens.iter().find(inside) {
+            Some(s) => s.tray_drop(&self.st, s.desktop_point(sx, sy), &d.key, d.from_bar),
+            None => TrayDrop::Keep,
+        };
+        let picture = self.st.tray.iter().position(|t| t.pin_key == d.key).and_then(|i| self.st.icon(&format!("tray:{i}")));
+        if let Some(b) = picture {
+            for s in &mut self.screens {
+                let _ = s.hold(self.motion, &b, (24.0, 24.0), self.last, 0.0);
+            }
+        }
+        if let Some(d) = self.st.tray_drag.as_mut().filter(|d| d.to != to) {
+            d.to = to;
+            self.dirty |= topic::TRAY | topic::VIEW;
+        }
+    }
+    /// End the drag. `keep` leaves the pins unchanged.
+    fn end_tray_drag(&mut self, keep: bool) {
+        for s in &mut self.screens {
+            s.let_go(self.motion, true);
+        }
+        let Some(d) = self.st.tray_drag.take() else { return };
+        self.dirty |= topic::TRAY | topic::VIEW;
+        if !keep {
+            self.set(|c| c.bar.drop_tray(&d.key, &d.to));
+        }
+    }
+    /// Cancel the drag if the icon's program ended or its panel closed.
+    pub fn check_tray_drag(&mut self) {
+        let Some(d) = self.st.tray_drag.as_ref().filter(|_| matches!(self.grab, Grab::Tray)) else { return };
+        let alive = self.st.tray.iter().any(|t| t.available() && t.pin_key == d.key);
+        let open = d.from_bar || matches!(self.panel(), Some(What::Quick(Quick::Main)));
+        if !alive || !open || self.shown.menu.is_some() {
+            win::capture(None);
+            self.let_go();
         }
     }
 
@@ -338,7 +398,7 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Tray) {
             // Any other button means "never mind".
             win::capture(None);
             return self.let_go();
@@ -423,7 +483,7 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
-        if matches!(self.grab, Grab::Window) {
+        if matches!(self.grab, Grab::Window | Grab::Tray) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -475,6 +535,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::Tray => self.end_tray_drag(false),
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -507,6 +568,7 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Tray => self.end_tray_drag(true),
             Grab::Window => {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;

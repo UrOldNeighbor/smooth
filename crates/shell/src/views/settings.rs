@@ -307,6 +307,18 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
             l.toggle(tr("Sync with Windows Start"), tr("Show pins and folders from the Windows Start menu"), cfg.search.sync_windows_pins, |c| c.search.sync_windows_pins ^= true);
+            if let Some(pins) = st.windows_start_pins.as_ref().filter(|v| !v.is_empty()) {
+                for (merge, label) in [(true, tr("Merge")), (false, tr("Replace"))] {
+                    if merge && cfg.bar.start_pins.is_none() {
+                        continue;
+                    }
+                    let snapshot = pins.clone();
+                    l.button(tr("Copy Windows pins once"), "", label, Act::Set(Rc::new(move |c| c.import_pins(&snapshot, merge))));
+                }
+            }
+            if cfg.bar.previous_pins.is_some() {
+                l.button(tr("Pinned"), "", tr("Undo import"), Act::Set(Rc::new(Config::undo_pins)));
+            }
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
             l.section(tr("Good to know"));

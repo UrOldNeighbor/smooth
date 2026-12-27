@@ -562,3 +562,7 @@ Remove from folder = フォルダーから削除
 Ungroup = グループ解除
 Sync with Windows Start = Windows スタートと同期
 Show pins and folders from the Windows Start menu = Windows スタート メニューのピン留めとフォルダーを表示
+Copy Windows pins once = Windows から一度コピー
+Merge = 結合
+Replace = 置換
+Undo import = インポートを元に戻す

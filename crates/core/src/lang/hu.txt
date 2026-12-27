@@ -560,3 +560,7 @@ Remove from folder = Eltávolítás a mappából
 Ungroup = Csoportosítás megszüntetése
 Sync with Windows Start = Szinkronizálás a Windows Starttal
 Show pins and folders from the Windows Start menu = A Windows Start menü kitűzéseinek és mappáinak megjelenítése
+Copy Windows pins once = Másolás a Windowsból
+Merge = Egyesítés
+Replace = Csere
+Undo import = Import visszavonása

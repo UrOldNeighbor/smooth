@@ -560,3 +560,7 @@ Remove from folder = Aus Ordner entfernen
 Ungroup = Gruppierung aufheben
 Sync with Windows Start = Mit Windows-Start synchronisieren
 Show pins and folders from the Windows Start menu = Angeheftete Apps und Ordner aus dem Windows-Startmenü anzeigen
+Copy Windows pins once = Einmal aus Windows kopieren
+Merge = Ergänzen
+Replace = Ersetzen
+Undo import = Import rückgängig

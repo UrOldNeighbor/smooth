@@ -562,3 +562,7 @@ Remove from folder = 从文件夹移除
 Ungroup = 取消分组
 Sync with Windows Start = 与 Windows 开始菜单同步
 Show pins and folders from the Windows Start menu = 显示 Windows 开始菜单中的固定项和文件夹
+Copy Windows pins once = 从 Windows 复制一次
+Merge = 合并
+Replace = 替换
+Undo import = 撤销导入

@@ -559,3 +559,7 @@ Remove from folder = Rimuovi dalla cartella
 Ungroup = Separa
 Sync with Windows Start = Sincronizza con Start di Windows
 Show pins and folders from the Windows Start menu = Mostra elementi aggiunti e cartelle dal menu Start di Windows
+Copy Windows pins once = Copia da Windows una volta
+Merge = Unisci
+Replace = Sostituisci
+Undo import = Annulla importazione

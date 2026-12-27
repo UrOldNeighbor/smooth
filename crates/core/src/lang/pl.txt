@@ -559,3 +559,7 @@ Remove from folder = Usuń z folderu
 Ungroup = Rozgrupuj
 Sync with Windows Start = Synchronizuj z menu Start Windows
 Show pins and folders from the Windows Start menu = Pokazuj przypięte elementy i foldery z menu Start systemu Windows
+Copy Windows pins once = Skopiuj raz z Windows
+Merge = Scal
+Replace = Zastąp
+Undo import = Cofnij import

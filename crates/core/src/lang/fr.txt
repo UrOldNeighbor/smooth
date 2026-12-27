@@ -560,3 +560,7 @@ Remove from folder = Retirer du dossier
 Ungroup = Dissocier
 Sync with Windows Start = Synchroniser avec Démarrer de Windows
 Show pins and folders from the Windows Start menu = Afficher les éléments épinglés et dossiers du menu Démarrer Windows
+Copy Windows pins once = Copier depuis Windows
+Merge = Fusionner
+Replace = Remplacer
+Undo import = Annuler l’import

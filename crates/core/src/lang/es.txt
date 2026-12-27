@@ -562,3 +562,7 @@ Remove from folder = Quitar de la carpeta
 Ungroup = Desagrupar
 Sync with Windows Start = Sincronizar con Inicio de Windows
 Show pins and folders from the Windows Start menu = Mostrar elementos anclados y carpetas del menú Inicio de Windows
+Copy Windows pins once = Copiar de Windows una vez
+Merge = Combinar
+Replace = Sustituir
+Undo import = Deshacer importación

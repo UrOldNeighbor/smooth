@@ -332,3 +332,65 @@ mod tests {
         assert!(matches!(&pins[0], StartPin::Folder(f) if f.items == ["z", "x", "y"]));
     }
 }
+
+/// Keep the old selection and the result together so undo cannot discard later edits.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreviousPins {
+    pub previous: Option<Vec<StartPin>>,
+    pub synced: bool,
+    pub imported: Vec<StartPin>,
+}
+
+/// Append new items in Windows order. Names are labels, not folder identities.
+pub fn combine(mut local: Vec<StartPin>, incoming: &[StartPin]) -> Vec<StartPin> {
+    use std::collections::HashSet;
+    let mut ids = HashSet::new();
+    let mut apps = HashSet::new();
+    for pin in &local {
+        match pin {
+            StartPin::App(a) => {
+                apps.insert(a.to_lowercase());
+            }
+            StartPin::Folder(f) => {
+                ids.insert(f.id.clone());
+                apps.extend(f.items.iter().map(|a| a.to_lowercase()));
+            }
+        }
+    }
+    let mut fresh = |a: &str| !a.trim().is_empty() && apps.insert(a.to_lowercase());
+    for pin in incoming {
+        match pin {
+            StartPin::App(a) if fresh(a) => local.push(pin.clone()),
+            StartPin::Folder(f) => {
+                let mut folder = f.clone();
+                folder.items.retain(|a| fresh(a));
+                if folder.items.is_empty() {
+                    continue;
+                }
+                if folder.id.is_empty() || !ids.insert(folder.id.clone()) {
+                    let mut i = ids.len();
+                    loop {
+                        folder.id = format!("import-{i}");
+                        if ids.insert(folder.id.clone()) {
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                local.push(StartPin::Folder(folder));
+            }
+            _ => {}
+        }
+    }
+    local
+}
+
+#[test]
+fn import_preserves_local_groups_and_filters_repeated_apps() {
+    let folder = |app: &str| StartPin::Folder(StartFolder { id: "same".into(), name: "Tools".into(), items: vec![app.into()] });
+    let pins = combine(vec![folder("A")], &[StartPin::App("a".into()), folder("B"), folder("b")]);
+    let [StartPin::Folder(first), StartPin::Folder(second)] = &pins[..] else { panic!() };
+    assert_ne!(first.id, second.id);
+    assert_eq!(first.items, ["A"]);
+    assert_eq!(second.items, ["B"]);
+}

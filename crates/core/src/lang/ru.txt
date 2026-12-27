@@ -559,3 +559,7 @@ Remove from folder = Убрать из папки
 Ungroup = Разгруппировать
 Sync with Windows Start = Синхронизировать с меню «Пуск» Windows
 Show pins and folders from the Windows Start menu = Показывать закреплённые приложения и папки из меню «Пуск» Windows
+Copy Windows pins once = Скопировать из Windows
+Merge = Объединить
+Replace = Заменить
+Undo import = Отменить импорт

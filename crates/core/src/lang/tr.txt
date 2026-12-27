@@ -562,3 +562,7 @@ Remove from folder = Klasörden kaldır
 Ungroup = Grubu çöz
 Sync with Windows Start = Windows Başlat ile eşitle
 Show pins and folders from the Windows Start menu = Windows Başlat menüsündeki sabitlenenleri ve klasörleri göster
+Copy Windows pins once = Windows’tan bir kez kopyala
+Merge = Birleştir
+Replace = Değiştir
+Undo import = İçe aktarmayı geri al

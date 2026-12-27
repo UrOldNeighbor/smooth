@@ -560,3 +560,7 @@ Remove from folder = Odebrat ze složky
 Ungroup = Zrušit skupinu
 Sync with Windows Start = Synchronizovat s nabídkou Start
 Show pins and folders from the Windows Start menu = Zobrazit připnuté položky a složky z nabídky Start Windows
+Copy Windows pins once = Kopírovat z Windows
+Merge = Sloučit
+Replace = Nahradit
+Undo import = Vrátit import

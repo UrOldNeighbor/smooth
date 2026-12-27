@@ -204,6 +204,7 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<crate::start::StartPin>>,
+    pub previous_pins: Option<crate::start::PreviousPins>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
@@ -357,6 +358,7 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            previous_pins: None,
             tray_pins: vec![],
         }
     }
@@ -407,6 +409,27 @@ impl Ai {
     }
 }
 impl Config {
+    pub fn import_pins(&mut self, incoming: &[crate::start::StartPin], merge: bool) {
+        use crate::start::{combine, PreviousPins};
+        let base = if merge { self.bar.start_pins.clone().unwrap_or_default() } else { Vec::new() };
+        let imported = combine(base, incoming);
+        if imported.is_empty() || self.bar.start_pins.as_ref() == Some(&imported) {
+            return;
+        }
+        self.bar.previous_pins = Some(PreviousPins { previous: self.bar.start_pins.take(), synced: self.search.sync_windows_pins, imported: imported.clone() });
+        self.bar.start_pins = Some(imported);
+        self.search.sync_windows_pins = false;
+    }
+
+    pub fn undo_pins(&mut self) {
+        if let Some(old) = self.bar.previous_pins.take() {
+            if !self.search.sync_windows_pins && self.bar.start_pins.as_ref() == Some(&old.imported) {
+                self.bar.start_pins = old.previous;
+                self.search.sync_windows_pins = old.synced;
+            }
+        }
+    }
+
     /// One bad value must not throw away the whole file, so each section is read on its own.
     pub fn parse(text: &str) -> Config {
         let Ok(t) = text.parse::<toml::Table>() else { return Config::default() };
@@ -446,6 +469,9 @@ impl Config {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
     pub fn repair(&mut self) {
+        if self.bar.previous_pins.as_ref().is_some_and(|p| self.search.sync_windows_pins || self.bar.start_pins.as_ref() != Some(&p.imported)) {
+            self.bar.previous_pins = None;
+        }
         // A language this version does not have, from a newer one or a typo, follows the system.
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
@@ -482,6 +508,23 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_undo_survives_reload_and_protects_later_edits() {
+        use crate::start::StartPin;
+        let mut c = Config::default();
+        c.import_pins(&[], false);
+        assert!(c.bar.previous_pins.is_none());
+        c.import_pins(&[StartPin::App("a".into())], false);
+        let mut saved = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(saved, c);
+        saved.undo_pins();
+        assert_eq!(saved, Config::default());
+        c.bar.start_pins = Some(vec![]);
+        c.repair();
+        c.undo_pins();
+        assert_eq!(c.bar.start_pins, Some(vec![]));
+    }
+
     #[test]
     fn start_pins_keep_folders_and_stay_backwards_compatible() {
         use crate::start::{StartFolder, StartPin};

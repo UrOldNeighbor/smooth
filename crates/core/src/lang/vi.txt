@@ -563,3 +563,7 @@ Remove from folder = Xóa khỏi thư mục
 Ungroup = Bỏ nhóm
 Sync with Windows Start = Đồng bộ với Windows Start
 Show pins and folders from the Windows Start menu = Hiển thị các mục đã ghim và thư mục từ menu Start của Windows
+Copy Windows pins once = Sao chép một lần từ Windows
+Merge = Gộp
+Replace = Thay thế
+Undo import = Hoàn tác nhập

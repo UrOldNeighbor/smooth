@@ -174,6 +174,7 @@ pub struct Look {
     pub shadow_dark: f32,
     pub shadow_light: f32,
     pub shadow_distance: u8,
+    pub soft_shadow: bool,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
@@ -331,6 +332,7 @@ impl Look {
         self.shadow_dark = defaults.shadow_dark;
         self.shadow_light = defaults.shadow_light;
         self.shadow_distance = defaults.shadow_distance;
+        self.soft_shadow = defaults.soft_shadow;
     }
 }
 
@@ -343,6 +345,7 @@ impl Default for Look {
             shadow_dark: 1.0,
             shadow_light: 0.55,
             shadow_distance: 6,
+            soft_shadow: false,
             accent: String::new(),
             font: String::new(),
             style: MotionStyle::Springy,
@@ -505,6 +508,8 @@ mod tests {
     fn shadow_limits_and_reset_preserve_the_rest_of_the_look() {
         let mut c = Config::parse("[look]\ntint = 0.4\nshadow_dark = -0.3\nshadow_light = 1.2\nshadow_distance = 25");
         assert_eq!((c.look.shadow_dark, c.look.shadow_light, c.look.shadow_distance), (0.0, 1.0, 16));
+        assert!(!c.look.soft_shadow);
+        c.look.soft_shadow = true;
         c.look.reset_shadows();
         assert_eq!(c.look, Config::parse("[look]\ntint = 0.4").look);
     }

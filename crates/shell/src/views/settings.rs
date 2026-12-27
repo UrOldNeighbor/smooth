@@ -232,6 +232,7 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, shadow, None, label, Slide::Shadow);
             }
+            l.toggle(tr("Softer shadows"), "", cfg.look.soft_shadow, |c| c.look.soft_shadow ^= true);
             let distance = cfg.look.shadow_distance;
             let label = tr("Shadow distance");
             if let Some(q) = l.row(label, &format!("{distance} px"), 230.0) {

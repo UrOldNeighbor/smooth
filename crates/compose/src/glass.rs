@@ -45,22 +45,27 @@ pub struct GlassStyle {
 }
 
 impl GlassStyle {
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, distance: u8) -> Result<GlassStyle> {
+    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, distance: u8, softer: bool) -> Result<GlassStyle> {
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
+        let px = shadow_pixels(n, reach, corner, strength, softer);
         let layer = gfx.layer()?;
         layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
         layer.stretch()?;
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, shadow_offset: (reach * 0.03 * f32::from(distance)).round() })
+        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, shadow_offset: shadow_offset(reach, distance, softer) })
     }
 }
 
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+fn shadow_offset(reach: f32, distance: u8, softer: bool) -> f32 {
+    let factor = if softer { 0.07 / 6.0 } else { 0.03 };
+    (reach * factor * f32::from(distance)).round()
+}
+
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, softer: bool) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
@@ -69,9 +74,13 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
             let (qx, qy) = (px - edge + corner, py - edge + corner);
             let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            // A wide soft fall-off plus a tight contact shadow.
-            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
-            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+            let (soft, tight) = if softer {
+                ((1.0 - (d / reach).clamp(0.0, 1.0)).powi(2) * 0.35, (1.0 - (d / (reach * 0.20)).clamp(0.0, 1.0)).powi(2) * 0.15)
+            } else {
+                let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
+                let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+                (soft, tight)
+            };
             let a = ((soft + tight) * strength).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
@@ -496,4 +505,18 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+#[test]
+fn soft_profile_keeps_the_strength_and_distance_controls() {
+    for reach in [34.0, 51.0, 68.0] {
+        assert_eq!(shadow_offset(reach, 6, true), (reach * 0.07).round());
+        assert_eq!(shadow_offset(reach, 6, false), (reach * 0.18).round());
+        assert_eq!(shadow_offset(reach, 0, true), 0.0);
+    }
+    for strength in [1.0, 0.55] {
+        let sample = |soft| shadow_pixels(114, 34.0, 22.0, strength, soft)[(57 * 114 + 33) * 4 + 3];
+        assert!(sample(true) > 0 && sample(true) < sample(false));
+    }
+    assert!(shadow_pixels(114, 34.0, 22.0, 0.0, true).iter().all(|x| *x == 0));
 }

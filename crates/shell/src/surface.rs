@@ -5,7 +5,7 @@ use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Role, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, soft_edges_effect, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -268,6 +268,15 @@ struct InactiveTiles {
     layer: Layer,
     effect: windows::UI::Composition::CompositionEffectBrush,
     dims: (i32, i32),
+    /// Content coordinates of the visible window painted into the layer.
+    region_top: f32,
+    region_bottom: f32,
+    /// Scroll target and viewport values the layer was painted for, and the soft-edge mask.
+    scroll: f32,
+    view_px: f32,
+    total_px: f32,
+    mask_origin_px: i32,
+    mask: bool,
 }
 
 pub struct Page {
@@ -480,7 +489,7 @@ impl Page {
         self.start_folder = if matches!(w, What::Start) { cx.st.start_folder.clone() } else { None };
         self.folder_panel = if folder_view { self.body.as_ref().and_then(|b| b.out.panel) } else { None };
         self.folder_guard.r = rect(0.0, 0.0, at.w, at.h);
-        self.paint_start_inactive(cx, w)?;
+        self.paint_start_inactive(cx, w, true)?;
         self.sync_drag_preview(cx)?;
         Ok(())
     }
@@ -490,7 +499,7 @@ impl Page {
     /// register places), and this layer sits behind them: painted once, dimmed and blurred
     /// by one compositor effect. With no folder open the layer is hidden and the strips
     /// paint everything.
-    fn paint_start_inactive(&mut self, cx: &Cx, w: &What) -> Result<()> {
+    fn paint_start_inactive(&mut self, cx: &Cx, w: &What, force: bool) -> Result<()> {
         let active = matches!(w, What::Start) && cx.st.start_folder.is_some() && cx.st.draft(Field::Search).trim().is_empty();
         if !active {
             if let Some(inv) = &self.start_inactive {
@@ -498,7 +507,11 @@ impl Page {
             }
             return Ok(());
         }
-        let Some(scroller) = self.body.as_ref().map(|b| b.scroller.clone()) else { return Ok(()) };
+        let Some(body) = &self.body else { return Ok(()) };
+        let view = body.area.h.max(1.0);
+        let scroll = body.scroll;
+        let total = body.total.max(1.0);
+        let scroller: Visual = body.scroller.cast()?;
         let snap = views::start::snapshot(cx.st, views::start::BODY_WIDTH, cx.st.start_folder.as_deref());
         if snap.top.is_empty() && snap.tail_h <= 0.01 {
             if let Some(inv) = &self.start_inactive {
@@ -508,28 +521,74 @@ impl Page {
         }
         let k = cx.scale;
         let sigma = views::start::OTHER_TILES_BLUR * k;
-        let height = (snap.pins_height + snap.tail_h).max(1.0);
+        let view_px = view * k;
+        let total_px = total * k;
+        let content_total = total.max(snap.pins_height + snap.tail_h);
+        // Keep only the viewport plus a generous margin around it in the layer. Scrolling
+        // inside that window only moves the scroller; scrolling farther repaints a new
+        // window, so a long Recent / All apps tail never bloats the blur surface.
+        const MARGIN: f32 = 160.0;
+        if !force {
+            if let Some(inv) = &self.start_inactive {
+                if inv.region_top <= scroll + 0.01
+                    && inv.region_bottom >= scroll + view - 0.01
+                    && (inv.view_px - view_px).abs() < 0.01
+                    && (inv.total_px - total_px).abs() < 0.01
+                {
+                    return Ok(());
+                }
+            }
+        }
+        let prev_scroll = self.start_inactive.as_ref().map_or(scroll, |i| i.scroll);
+        let lo = prev_scroll.min(scroll);
+        let hi = prev_scroll.max(scroll);
+        let top_limit = (content_total - view).max(0.0);
+        let region_top = (lo - MARGIN).clamp(0.0, top_limit.min(lo));
+        let region_bottom = (hi + view + MARGIN).min(content_total).max((region_top + view).min(content_total)).max(region_top + 1.0);
+        let height = (region_bottom - region_top).max(1.0);
         let dims = (((views::start::BODY_WIDTH * k).ceil().max(1.0)) as i32, ((height * k).ceil().max(1.0)) as i32);
-        if self.start_inactive.is_none() {
-            let layer = cx.gfx.layer()?;
-            views::start::paint_inactive_tiles(&layer, cx, &snap.top, snap.pins_height, snap.tail_h);
-            let effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, layer.brush(), sigma)?;
-            layer.visual.SetBrush(&effect)?;
-            layer.visual.SetOpacity(1.0 - views::start::OTHER_TILES_DIM)?;
-            scroller.Children()?.InsertAtBottom(&layer.visual)?;
-            layer.visual.SetIsVisible(true)?;
-            self.start_inactive = Some(InactiveTiles { layer, effect, dims });
-        } else {
-            let inv = self.start_inactive.as_mut().unwrap();
-            views::start::paint_inactive_tiles(&inv.layer, cx, &snap.top, snap.pins_height, snap.tail_h);
+        let origin_px = (region_top * k).round() as i32;
+        if let Some(inv) = self.start_inactive.as_mut() {
+            views::start::paint_inactive_tiles(&inv.layer, cx, &snap.top, snap.pins_height, snap.tail_h, region_top, height);
             if inv.dims != dims {
-                let effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, inv.layer.brush(), sigma)?;
-                inv.layer.visual.SetBrush(&effect)?;
-                inv.effect = effect;
+                inv.effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, inv.layer.brush(), sigma)?;
                 inv.dims = dims;
+                inv.mask = false;
+            }
+            inv.layer.visual.SetOffset(Vector3 { X: 0.0, Y: origin_px as f32, Z: 0.0 })?;
+            if !inv.mask || inv.mask_origin_px != origin_px || (inv.view_px - view_px).abs() > 0.01 || (inv.total_px - total_px).abs() > 0.01 {
+                soft_edges_effect(cx.gfx, &inv.layer.visual, &inv.effect, &scroller, origin_px as f32, view_px, total_px, 26.0 * k)?;
+                inv.mask_origin_px = origin_px;
+                inv.view_px = view_px;
+                inv.total_px = total_px;
+                inv.mask = true;
             }
             inv.layer.visual.SetOpacity(1.0 - views::start::OTHER_TILES_DIM)?;
             inv.layer.visual.SetIsVisible(true)?;
+            inv.region_top = region_top;
+            inv.region_bottom = region_bottom;
+            inv.scroll = scroll;
+        } else {
+            let layer = cx.gfx.layer()?;
+            views::start::paint_inactive_tiles(&layer, cx, &snap.top, snap.pins_height, snap.tail_h, region_top, height);
+            let effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, layer.brush(), sigma)?;
+            layer.visual.SetOffset(Vector3 { X: 0.0, Y: origin_px as f32, Z: 0.0 })?;
+            soft_edges_effect(cx.gfx, &layer.visual, &effect, &scroller, origin_px as f32, view_px, total_px, 26.0 * k)?;
+            layer.visual.SetOpacity(1.0 - views::start::OTHER_TILES_DIM)?;
+            layer.visual.SetIsVisible(true)?;
+            self.body.as_ref().unwrap().scroller.Children()?.InsertAtBottom(&layer.visual)?;
+            self.start_inactive = Some(InactiveTiles {
+                layer,
+                effect,
+                dims,
+                region_top,
+                region_bottom,
+                scroll,
+                view_px,
+                total_px,
+                mask_origin_px: origin_px,
+                mask: true,
+            });
         }
         Ok(())
     }
@@ -923,24 +982,32 @@ impl Page {
                 self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)
             }
             Place::Body(_) => {
-                let Some(b) = &mut self.body else { return Ok(()) };
-                if b.focus.is_none() {
-                    let f = make(b.area.w * k, b.total * k)?;
-                    b.scroller.Children()?.InsertAtTop(&f.visual)?;
-                    b.focus = Some(f);
-                }
-                b.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)?;
-                b.show(cx, w, r)
+                let shown = {
+                    let Some(b) = &mut self.body else { return Ok(()) };
+                    if b.focus.is_none() {
+                        let f = make(b.area.w * k, b.total * k)?;
+                        b.scroller.Children()?.InsertAtTop(&f.visual)?;
+                        b.focus = Some(f);
+                    }
+                    b.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)?;
+                    b.show(cx, w, r)?
+                };
+                let _ = shown;
+                self.paint_start_inactive(cx, w, false)
             }
         }
     }
 
     /// Bring what is selected in the scrolled part into view.
     pub fn reveal(&mut self, cx: &Cx, w: &What) -> Result<()> {
-        match self.body.as_mut().and_then(|b| Some((b.out.ring?.0, b))) {
-            Some((r, b)) => b.show(cx, w, r),
-            None => Ok(()),
+        let scrolled = match self.body.as_mut().and_then(|b| Some((b.out.ring?.0, b))) {
+            Some((r, b)) => b.show(cx, w, r).map(|_| true)?,
+            None => false,
+        };
+        if scrolled {
+            self.paint_start_inactive(cx, w, false)?;
         }
+        Ok(())
     }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
@@ -949,10 +1016,18 @@ impl Page {
             return Ok(false);
         }
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
-        match self.body.as_mut().filter(|b| b.limit() > 0.0) {
-            Some(b) => b.go(cx, w, b.scroll + by, spring).map(|_| true),
-            None => Ok(false),
+        let moved = match self.body.as_mut().filter(|b| b.limit() > 0.0) {
+            Some(b) => {
+                let before = b.scroll;
+                b.go(cx, w, b.scroll + by, spring)?;
+                b.scroll != before
+            }
+            None => false,
+        };
+        if moved {
+            self.paint_start_inactive(cx, w, false)?;
         }
+        Ok(moved)
     }
 
     fn leave(&self, time: Duration) -> Result<()> {
@@ -1128,6 +1203,7 @@ impl Surface {
         if let Some(root) = prev_root {
             let _ = self.page.root.Children().and_then(|c| c.Remove(&root));
         }
+        let old_view = self.page.body.as_ref().map_or(0.0, |b| b.area.h);
         let old_snapshot = views::start::snapshot_for_motion(cx.st, views::start::BODY_WIDTH, old_folder.as_deref());
         let new_snapshot = views::start::snapshot_for_motion(cx.st, views::start::BODY_WIDTH, new_folder.as_deref());
         self.key = views::key(cx.st, what);
@@ -1135,10 +1211,11 @@ impl Surface {
         self.swapped = true;
         self.page.paint(cx, &self.glass, what, r, false)?;
         self.rect = r;
+        let (scroll, new_view) = self.page.body.as_ref().map_or((0.0, 0.0), |b| (b.scroll, b.area.h));
         let geo = if new_folder.is_some() { cx.motion.panel() } else { cx.motion.retreat() };
         if let Some(geo) = geo {
             let pitch = (self.page.size.w, self.page.size.h);
-            let motion = FolderMotion::build(cx, &self.page.root, &self.glass, pitch, &old_snapshot, &new_snapshot, old_folder.as_deref(), new_folder.as_deref(), prev_state, geo, now)?;
+            let motion = FolderMotion::build(cx, &self.page.root, &self.glass, pitch, &old_snapshot, &new_snapshot, old_folder.as_deref(), new_folder.as_deref(), scroll, old_view.max(new_view), prev_state, geo, now)?;
             self.page.hide_steady();
             self.page.start_motion = Some(motion);
         } else {

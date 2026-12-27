@@ -178,6 +178,8 @@ impl FolderMotion {
         new: &FrameSnapshot,
         old_folder: Option<&str>,
         new_folder: Option<&str>,
+        scroll: f32,
+        view_h: f32,
         prev: Option<MotionState>,
         spring: Spring,
         now: Instant,
@@ -187,6 +189,12 @@ impl FolderMotion {
         let c = &gfx.compositor;
         let body_w = start::BODY_WIDTH;
         let tile_w = body_w / start::COLS as f32;
+        // Content outside the viewport (with a margin for blur and spring overshoot) never
+        // shows during this local motion. Keeping those layers out makes a long Recent /
+        // All apps tail cost no more than the visible rows.
+        const MOTION_MARGIN: f32 = 64.0;
+        let visible_top = scroll - MOTION_MARGIN;
+        let visible_bottom = scroll + view_h + MOTION_MARGIN;
         let mut state = prev.unwrap_or_else(|| seed_state(old, old_folder));
         let carried_folder = state.target_folder.clone();
         let target_alpha = if new_folder.is_some() { 1.0 - OTHER_TILES_DIM } else { 1.0 };
@@ -326,6 +334,10 @@ impl FolderMotion {
         glass.bind(&body, h!("Offset"), &format!("Vector3({body_x:.3}, {ay:.4} * ({h1:.3} - g.h) + {:.3}, 0)", start::BODY_TOP * k))?;
         glass.bind(&body, h!("Size"), &format!("Vector2({body_w_px:.3}, g.h - {chrome_px:.3})"))?;
         motion_root.Children()?.InsertAtTop(&body)?;
+        // Same scroll position as the steady body has while hiding under this motion.
+        let scroller = c.CreateContainerVisual()?;
+        scroller.SetOffset(Vector3 { X: 0.0, Y: -(scroll * k).round(), Z: 0.0 })?;
+        body.Children()?.InsertAtTop(&scroller)?;
 
         let footer = gfx.layer()?;
         start::paint_footer_layer(&footer, cx, page_w_dip);
@@ -337,22 +349,28 @@ impl FolderMotion {
         // Pinned heading (static in the body, moves with the viewport).
         let heading = gfx.layer()?;
         start::paint_heading_layer(&heading, cx, body_w, new.empty);
-        body.Children()?.InsertAtTop(&heading.visual)?;
+        scroller.Children()?.InsertAtTop(&heading.visual)?;
 
         // Tail below the grid: slides with the grid's bottom edge and recedes with the
-        // other inactive content while a folder is open.
-        if new.tail_h > 0.01 {
+        // other inactive content while a folder is open. Only the part that can pass
+        // through the viewport is painted.
+        let tail_min = tail_d.from.min(tail_d.to);
+        let tail_max = tail_d.from.max(tail_d.to);
+        let tail_top = (scroll - tail_max - MOTION_MARGIN).max(0.0);
+        let tail_end = (scroll + view_h - tail_min + MOTION_MARGIN).min(new.tail_h);
+        if new.tail_h > 0.01 && tail_end - tail_top > 0.01 {
+            let tail_h = (tail_end - tail_top).max(1.0);
             let tail = gfx.layer()?;
-            start::paint_tail_layer(&tail, cx, body_w, new.tail_h);
-            tail.visual.SetOffset(Vector3 { X: 0.0, Y: tail_d.from * k, Z: 0.0 })?;
-            apply(&tail_d, &tail.visual, h!("Offset.Y"), k, 0.0, 1.0)?;
+            start::paint_tail_region_layer(&tail, cx, body_w, new.tail_h, tail_top, tail_h);
+            tail.visual.SetOffset(Vector3 { X: 0.0, Y: (tail_d.from + tail_top) * k, Z: 0.0 })?;
+            apply(&tail_d, &tail.visual, h!("Offset.Y"), k, tail_top, 1.0)?;
             let brush = blur_factory.CreateBrush()?;
             brush.SetSourceParameter(h!("source"), tail.brush())?;
             tail.visual.SetBrush(&brush)?;
             apply(&blur_d, &brush, &blur_prop, k, 0.0, 1.0)?;
             tail.visual.SetOpacity(tail_opacity_d.from.clamp(0.0, 1.0))?;
             apply(&tail_opacity_d, &tail.visual, h!("Opacity"), 1.0, 0.0, 1.0)?;
-            body.Children()?.InsertAtTop(&tail.visual)?;
+            scroller.Children()?.InsertAtTop(&tail.visual)?;
         }
 
         // Card shapes and content, painted once and driven by the card's spring.
@@ -394,7 +412,7 @@ impl FolderMotion {
             card_visuals.push(line.cast()?);
         }
 
-        let add_content = |body: &ContainerVisual, content: &ContentAnim, opacity: &Driven, driven: Option<&(Driven, Driven, Driven, Driven, Driven)>| -> Result<()> {
+        let add_content = |holder: &ContainerVisual, content: &ContentAnim, opacity: &Driven, driven: Option<&(Driven, Driven, Driven, Driven, Driven)>| -> Result<()> {
             let Some((x, y, w, h, _)) = driven else { return Ok(()) };
             let layer: Layer = gfx.layer()?;
             start::paint_panel_content_layer(&layer, cx, &content.folder, &content.panel);
@@ -411,15 +429,20 @@ impl FolderMotion {
             apply(h, &geo, h!("Size.Y"), k_local, -2.0, 1.0)?;
             layer.visual.SetOpacity(opacity.from.clamp(0.0, 1.0))?;
             apply(opacity, &layer.visual, h!("Opacity"), 1.0, 0.0, 1.0)?;
-            body.Children()?.InsertAtTop(&layer.visual)?;
+            holder.Children()?.InsertAtTop(&layer.visual)?;
             Ok(())
         };
 
         let closing = new.panel.is_none();
-        let insert_tiles = |body: &ContainerVisual| -> Result<()> {
+        let insert_tiles = |holder: &ContainerVisual| -> Result<()> {
             for key in state.tiles.keys() {
                 let Some((dx, dy, dop)) = tile_d.get(key) else { continue };
                 let Some(tile) = state.meta.get(key) else { continue };
+                let top = dy.from.min(dy.to);
+                let bottom = dy.from.max(dy.to) + tile.rect.h.max(1.0);
+                if bottom < visible_top || top > visible_bottom {
+                    continue;
+                }
                 let layer = gfx.layer()?;
                 start::paint_tile_layer(&layer, cx, tile, tile_w);
                 layer.visual.SetOffset(Vector3 { X: dx.from * k, Y: dy.from * k, Z: 0.0 })?;
@@ -434,16 +457,16 @@ impl FolderMotion {
                     layer.visual.SetBrush(&brush)?;
                     apply(&blur_d, &brush, &blur_prop, k, 0.0, 1.0)?;
                 }
-                body.Children()?.InsertAtTop(&layer.visual)?;
+                holder.Children()?.InsertAtTop(&layer.visual)?;
             }
             Ok(())
         };
-        let add_contents = |body: &ContainerVisual| -> Result<()> {
+        let add_contents = |holder: &ContainerVisual| -> Result<()> {
             for (content, op) in state.fading.iter().zip(fading_d.iter()) {
-                add_content(body, content, op, card_d.as_ref())?;
+                add_content(holder, content, op, card_d.as_ref())?;
             }
             if let (Some(content), Some(op)) = (&state.content, &content_d) {
-                add_content(body, content, op, card_d.as_ref())?;
+                add_content(holder, content, op, card_d.as_ref())?;
             }
             Ok(())
         };
@@ -452,18 +475,18 @@ impl FolderMotion {
             // While the folder folds away, the returning tiles sit above its card and
             // frame so the frame never covers the icons coming back to their places.
             for v in &card_visuals {
-                body.Children()?.InsertAtTop(v)?;
+                scroller.Children()?.InsertAtTop(v)?;
             }
-            add_contents(&body)?;
-            insert_tiles(&body)?;
+            add_contents(&scroller)?;
+            insert_tiles(&scroller)?;
         } else {
             // While it opens, the card and its contents sit above the grid; the tiles
             // it covers slide out from behind its edges.
-            insert_tiles(&body)?;
+            insert_tiles(&scroller)?;
             for v in &card_visuals {
-                body.Children()?.InsertAtTop(v)?;
+                scroller.Children()?.InsertAtTop(v)?;
             }
-            add_contents(&body)?;
+            add_contents(&scroller)?;
         }
 
         graph.Children()?.InsertAtTop(&motion_root)?;

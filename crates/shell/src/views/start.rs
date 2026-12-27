@@ -950,13 +950,19 @@ fn draw_tail(ui: &mut Ui, mut a: Rect) {
     }
 }
 
-pub(crate) fn paint_tail_layer(layer: &Layer, cx: &Cx, width: f32, tail_h: f32) {
-    if tail_h <= 0.01 {
+/// Paints only the slice `[region_top, region_top + region_height]` of the tail into a layer
+/// of that height, keeping the content coordinates of the whole tail.
+pub(crate) fn paint_tail_region_layer(layer: &Layer, cx: &Cx, width: f32, tail_h: f32, region_top: f32, region_height: f32) {
+    let top = region_top.clamp(0.0, tail_h.max(0.0));
+    let height = region_height.min((tail_h - top).max(0.0));
+    if height <= 0.01 {
         return;
     }
-    let _ = layer.paint(width, tail_h, cx.scale, |p| {
-        let mut ui = Ui::new(p, cx.st, cx.ctx);
-        draw_tail(&mut ui, rect(0.0, 0.0, width, tail_h));
+    let _ = layer.paint(width, height, cx.scale, |p| {
+        p.inner(rect(0.0, -top, width, height), |p| {
+            let mut ui = Ui::new(p, cx.st, cx.ctx);
+            draw_tail(&mut ui, rect(0.0, 0.0, width, tail_h));
+        });
     });
 }
 
@@ -1002,25 +1008,27 @@ pub(crate) const OTHER_TILES_DIM: f32 = 0.30;
 /// Blur radius of the other pinned tiles, in interface units.
 pub(crate) const OTHER_TILES_BLUR: f32 = 2.5;
 
-/// Paints every top-level tile and the sections below the grid at full brightness into
-/// one shared layer. While a folder is open this layer is shown through a single blur
-/// effect at `OTHER_TILES_DIM`.
-pub(crate) fn paint_inactive_tiles(layer: &Layer, cx: &Cx, top: &[Tile], pins_height: f32, tail_h: f32) {
+/// Paints the top-level tiles and the tail sections that fall into the layer slice
+/// `[origin, origin + height]` at full brightness. While a folder is open the layer is
+/// shown through a single blur effect at `OTHER_TILES_DIM`.
+pub(crate) fn paint_inactive_tiles(layer: &Layer, cx: &Cx, top: &[Tile], pins_height: f32, tail_h: f32, origin: f32, height: f32) {
     let width = BODY_WIDTH;
-    let height = (pins_height + tail_h).max(1.0);
+    let height = height.max(1.0);
     let _ = layer.paint(width, height, cx.scale, |p| {
-        let mut ui = Ui::new(p, cx.st, cx.ctx);
-        for tile in top {
-            if !tile.shown || tile.key.is_empty() {
-                continue;
+        p.inner(rect(0.0, -origin, width, height), |p| {
+            let mut ui = Ui::new(p, cx.st, cx.ctx);
+            for tile in top {
+                if !tile.shown || tile.key.is_empty() {
+                    continue;
+                }
+                let r = placed(cx.st, &tile.key, tile.rect);
+                let a = placed_alpha(cx.st, &tile.key).clamp(0.0, 1.0);
+                paint_tile(&mut ui, tile, r, None, a);
             }
-            let r = placed(cx.st, &tile.key, tile.rect);
-            let a = placed_alpha(cx.st, &tile.key).clamp(0.0, 1.0);
-            paint_tile(&mut ui, tile, r, None, a);
-        }
-        if tail_h > 0.01 {
-            draw_tail(&mut ui, rect(0.0, pins_height, width, tail_h));
-        }
+            if tail_h > 0.01 {
+                draw_tail(&mut ui, rect(0.0, pins_height, width, tail_h));
+            }
+        });
     });
 }
 

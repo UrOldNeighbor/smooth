@@ -224,6 +224,16 @@ impl Marquee {
 /// Let a strip of scrolled content fade out at the edges of its view instead of being cut off.
 /// `scroller` moves the strips, `y` is the strip's place on it, `view` and `total` are heights.
 pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32, total: f32, soft: f32) -> Result<()> {
+    soft_edges_to(gfx, &strip.visual, strip.brush(), scroller, y, view, total, soft)
+}
+
+/// The same soft viewport edges over a brush that is not the layer's plain surface
+/// (for example a blur effect brush).
+pub fn soft_edges_effect(gfx: &Gfx, target: &SpriteVisual, source: &CompositionEffectBrush, scroller: &Visual, y: f32, view: f32, total: f32, soft: f32) -> Result<()> {
+    soft_edges_to(gfx, target, source, scroller, y, view, total, soft)
+}
+
+fn soft_edges_to<P0: windows::core::Param<CompositionBrush>>(gfx: &Gfx, target: &SpriteVisual, source: P0, scroller: &Visual, y: f32, view: f32, total: f32, soft: f32) -> Result<()> {
     let c = &gfx.compositor;
     let g = c.CreateLinearGradientBrush()?;
     g.SetMappingMode(CompositionMappingMode::Absolute)?;
@@ -247,9 +257,9 @@ pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32
     }
     g.StartAnimation(h!("Offset"), &expr(format!("Vector2(0, -s.Offset.Y - {y})"))?)?;
     let b = c.CreateMaskBrush()?;
-    b.SetSource(strip.brush())?;
+    b.SetSource(source)?;
     b.SetMask(&g)?;
-    strip.visual.SetBrush(&b)
+    target.SetBrush(&b)
 }
 
 /// The blinking line in a text field.

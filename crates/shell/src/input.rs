@@ -235,6 +235,25 @@ impl App {
         let Some(d) = self.st.tray_drag.take() else { return };
         self.dirty |= topic::TRAY | topic::VIEW;
         if !keep {
+            if !d.from_bar && d.to == TrayDrop::Keep {
+                let (sx, sy) = self.last;
+                let target = self.screens.iter().find_map(|s| {
+                    if !(s.m.x..s.m.x + s.m.w).contains(&sx) || !(s.m.y..s.m.y + s.m.h).contains(&sy) {
+                        return None;
+                    }
+                    let (x, y) = s.desktop_point(sx, sy);
+                    let (slot, place) = s.hit(&self.st, x, y)?;
+                    let (spot, _) = s.spot(slot, place?)?;
+                    let Act::Tray(i) = spot.act else { return None };
+                    let icon = self.st.tray.get(i)?;
+                    spot.drag.clone().filter(|k| *k == icon.pin_key)
+                });
+                if let Some(to) = target {
+                    let visible: Vec<_> = self.st.tray.iter().filter(|t| t.available()).map(|t| t.pin_key.clone()).collect();
+                    self.set(|c| c.bar.move_background(&d.key, &to, &visible));
+                }
+                return;
+            }
             self.set(|c| c.bar.drop_tray(&d.key, &d.to));
         }
     }

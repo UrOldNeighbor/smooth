@@ -12,7 +12,19 @@ const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 
 fn tray(st: &State) -> Vec<usize> {
-    st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
+    let mut icons: Vec<_> = st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect();
+    let bar = &st.cfg.bar;
+    if !bar.tray_order.is_empty() {
+        let mut background = icons.iter().copied().filter(|&i| !bar.tray_pins.contains(&st.tray[i].pin_key)).collect::<Vec<_>>();
+        background.sort_by_key(|&i| bar.tray_order.iter().position(|k| k == &st.tray[i].pin_key).unwrap_or(usize::MAX));
+        let mut sorted = background.into_iter();
+        for i in &mut icons {
+            if !bar.tray_pins.contains(&st.tray[*i].pin_key) {
+                *i = sorted.next().unwrap_or(*i);
+            }
+        }
+    }
+    icons
 }
 
 fn tray_label(st: &State, i: usize) -> String {

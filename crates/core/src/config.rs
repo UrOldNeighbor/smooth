@@ -206,6 +206,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// User order for unpinned icons, independent of the bar.
+    pub tray_order: Vec<String>,
 }
 
 /// Where a dragged tray icon would go.
@@ -221,6 +223,23 @@ pub enum TrayDrop {
 }
 
 impl Bar {
+    /// Reorder background icons only on release. Retain the positions of absent apps.
+    pub fn move_background(&mut self, from: &str, to: &str, visible: &[String]) {
+        let eligible = |key: &str| !key.is_empty() && !self.tray_pins.iter().any(|k| k == key);
+        if from == to || ![from, to].iter().all(|key| eligible(key) && visible.iter().any(|k| k == *key)) {
+            return;
+        }
+        for k in visible {
+            if eligible(k) && !self.tray_order.contains(k) {
+                self.tray_order.push(k.clone());
+            }
+        }
+        let Some(a) = self.tray_order.iter().position(|k| k == from) else { return };
+        let Some(b) = self.tray_order.iter().position(|k| k == to) else { return };
+        let key = self.tray_order.remove(a);
+        self.tray_order.insert(b, key);
+    }
+
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -387,6 +406,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            tray_order: vec![],
         }
     }
 }
@@ -551,6 +571,19 @@ mod tests {
         assert_eq!(c.bar.order.last(), Some(&Island::Tray));
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
+    #[test]
+    fn background_order_survives_reload_without_moving_pins() {
+        let mut c = Config::parse("[bar]\ntray_pins = ['p','q']");
+        let visible = ["p", "a", "q", "b", "c"].map(String::from);
+        c.bar.move_background("a", "c", &visible);
+        c.bar.move_background("q", "p", &visible);
+        c.bar.move_background("p", "a", &visible);
+        c.bar.move_background("gone", "b", &visible);
+        let saved = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(saved.bar.tray_pins, ["p", "q"]);
+        assert_eq!(saved.bar.tray_order, ["b", "c", "a"]);
+    }
+
     #[test]
     fn dragged_tray_icons_land_where_they_are_dropped() {
         let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");

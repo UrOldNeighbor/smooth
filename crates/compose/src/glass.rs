@@ -68,9 +68,9 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
             let (qx, qy) = (px - edge + corner, py - edge + corner);
             let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            // A wide soft fall-off plus a tight contact shadow.
-            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
-            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+            // A soft, wide fall-off plus a lighter contact shadow.
+            let soft = (1.0 - (d / reach).clamp(0.0, 1.0)).powi(2) * 0.35;
+            let tight = (1.0 - (d / (reach * 0.20)).clamp(0.0, 1.0)).powi(2) * 0.15;
             let a = ((soft + tight) * strength).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
@@ -256,7 +256,7 @@ impl Glass {
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.07).round())))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 
@@ -273,6 +273,16 @@ impl Glass {
         let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(g.px - {w} * g.ax, g.py - {h} * g.ay, 0)")))?;
         x.SetReferenceParameter(h!("g"), &self.props)?;
         v.StartAnimation(h!("Offset"), &x)
+    }
+
+    /// Bind a property of something to an expression over the glass shape (`g.px`, `g.py`,
+    /// `g.w`, `g.h`, `g.r`, `g.ax`, `g.ay`). The compositor keeps it in step with every
+    /// spring the glass runs, including a retargeted one.
+    pub fn bind(&self, target: &impl Interface, property: &HSTRING, expression: &str) -> Result<()> {
+        let x = self.gfx.compositor.CreateExpressionAnimationWithExpression(&HSTRING::from(expression))?;
+        x.SetReferenceParameter(h!("g"), &self.props)?;
+        let o: CompositionObject = target.cast()?;
+        o.StartAnimation(property, &x)
     }
 
     fn numbers(&self, s: Shape) -> [f32; 5] {

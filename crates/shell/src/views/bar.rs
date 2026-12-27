@@ -8,8 +8,9 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
-use smooth_core::i18n::{plural, tr, weekday_short};
+use smooth_core::i18n::{minutes_short, plural, tr, weekday_short};
 use smooth_core::{rect, Rect};
+use std::time::Instant;
 
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
@@ -230,30 +231,25 @@ pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
     }
 }
 
-fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
-    st.cfg.bar.tray_pins.iter().filter_map(|key| st.tray.iter().position(|t| t.available() && t.pin_key == *key))
+fn flow_text_w(sh: &Shared, s: &str, size: f32, weight: u16) -> f32 {
+    sh.measure(s, size, weight, None).0.ceil() + 1.0
 }
 
-fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
-    let pins: Vec<_> = pinned_tray(st).collect();
-    if pins.is_empty() {
-        return;
+/// Slot rectangles (in status island units) of the pinned tray icons, right of the weather
+/// and left of the network. Kept in one place so drawing, hit testing and animation agree.
+pub(crate) fn status_pin_slots(st: &State, sh: &Shared, count: usize) -> Vec<Rect> {
+    let mut x = 6.0;
+    if let Some(w) = &st.weather {
+        x += 9.0;
+        x += flow_text_w(sh, sky_glyph(w.sky, w.day), 14.0, 400);
+        x += 5.0;
+        x += flow_text_w(sh, &degrees(st, w.temp), 13.0, 600);
+        x += 9.0;
     }
-    let slots = ((ctx.w * 0.18 / 32.0) as usize).max(2);
-    let visible = if pins.len() > slots { slots - 1 } else { pins.len() };
-    f.gap(5.0);
-    for &i in &pins[..visible] {
-        f.add(32.0, |ui, r| super::quick::tray_icon(ui, i, r.center(32.0, 32.0)));
-    }
-    if visible < pins.len() {
-        f.add(36.0, |ui, r| {
-            let q = r.center(36.0, 32.0);
-            ui.center(&format!("+{}", pins.len() - visible), q, 12.0, 600, ui.c.dim);
-            ui.spot(q, tr("In the background"), 11.0, Act::Open(What::Quick(Quick::Main)));
-        });
-    }
-    f.gap(5.0);
+    let y = (H - 32.0) / 2.0;
+    (0..count).map(|i| rect(x + i as f32 * 32.0, y, 32.0, 32.0)).collect()
 }
+
 
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
@@ -261,7 +257,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
-        Island::Tray => return tray(f, st, ctx),
+        Island::Tray => return,
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -283,6 +279,45 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
+            }
+            // Pinned tray icons sit inside the same pill, strictly between weather and network.
+            let now_t = Instant::now();
+            let pins = st.tray_pinned();
+            let pin_drag = st.tray_drag.as_ref().filter(|d| d.zone == TrayZone::Pinned);
+            for (i, key) in &pins {
+                f.add(32.0, |ui, r| {
+                    let q = r.center(32.0, 32.0);
+                    if let Some(d) = pin_drag.filter(|d| d.key == *key) {
+                        super::quick::tray_placeholder(ui, d.place.rect(now_t));
+                        return;
+                    }
+                    let (slot, alpha) = match st.tray_pin_anim.get(key) {
+                        Some(anim) => (anim.rect(now_t), anim.alpha_at(now_t)),
+                        None => (q, 1.0),
+                    };
+                    super::quick::draw_tray_in_slot(ui, key, slot, 32.0, alpha);
+                    if alpha > 0.35 {
+                        let spot = if slot.w >= 20.0 { rect(slot.cx() - 16.0, slot.cy() - 16.0, 32.0, 32.0) } else { q };
+                        super::quick::tray_spot(ui, *i, key, spot);
+                    }
+                });
+            }
+            if let Some(ui) = f.ui.as_deref_mut() {
+                let keys: Vec<&str> = pins.iter().map(|(_, k)| k.as_str()).collect();
+                for (key, anim) in &st.tray_pin_anim {
+                    if keys.contains(&key.as_str()) {
+                        continue;
+                    }
+                    let alpha = anim.alpha_at(now_t);
+                    if alpha > 0.001 {
+                        super::quick::draw_tray_in_slot(ui, key, anim.rect(now_t), 32.0, alpha);
+                    }
+                }
+                if let Some(d) = pin_drag {
+                    let at = (d.pointer.0 - d.offset.0, d.pointer.1 - d.offset.1);
+                    let alpha = if d.over { 0.95 } else { 0.32 };
+                    super::quick::tray_ghost(ui, &d.key, at, alpha, 1.12);
+                }
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
@@ -468,7 +503,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
+            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"], ["окно", "окна", "окон"])) };
             let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
@@ -569,8 +604,8 @@ fn pill(f: &mut Flow, st: &State) {
             let n = list.len() as u64;
             let title = match n {
                 1 => a.title.clone(),
-                _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"]),
-                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
+                _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"], ["агент ждёт вас", "агента ждут вас", "агентов ждут вас"]),
+                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"], ["агент работает", "агента работают", "агентов работают"]),
             };
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
             f.add(w.clamp(60.0, 230.0), |ui, r| {
@@ -721,7 +756,7 @@ fn pill(f: &mut Flow, st: &State) {
             let w = f.sh.measure(&e.title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
             f.add(w, |ui, r| ui.text(&e.title, r, 13.0, 600, c.text));
             f.gap(8.0);
-            f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
+            f.text(&if min > 0 { format!("{} {}", tr("in"), minutes_short(min)) } else { tr("now").to_string() }, 12.5, 400, c.dim);
             f.gap(18.0);
         }
     }

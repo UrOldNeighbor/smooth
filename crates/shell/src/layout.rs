@@ -100,37 +100,46 @@ mod tests {
     use super::*;
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, russian: false, accent: None };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
     #[test]
-    fn tray_only_takes_space_for_visible_pins() {
+    fn pinned_tray_widens_the_status_pill_without_a_separate_island() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
         let original = islands(&st, &sh, &mut ctx, None);
+        let base = bar::size(&st, &sh, ctx, Island::Status).0;
+        assert!(original.iter().all(|(i, _)| *i != Island::Tray), "no separate tray pill is placed");
         st.cfg.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(islands(&st, &sh, &mut ctx, None), original);
+        assert_eq!(bar::size(&st, &sh, ctx, Island::Status).0, base);
         let mut icon = smooth_platform::tray::Icon::default();
         icon.pin_key = "app:chat:1".into();
         icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
         st.tray.push(icon);
-        let shown = islands(&st, &sh, &mut ctx, None);
-        assert!(shown.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
+        let one = bar::size(&st, &sh, ctx, Island::Status).0;
+        assert!((one - base - 32.0).abs() < 0.01, "one pinned icon widens the common pill by its 32 px slot");
         st.tray[0].hidden = true;
-        assert_eq!(islands(&st, &sh, &mut ctx, None), original);
+        assert_eq!(bar::size(&st, &sh, ctx, Island::Status).0, base);
         st.tray[0].hidden = false;
-        assert_eq!(islands(&st, &sh, &mut ctx, None), shown);
-        for i in 2..=30 {
+        assert_eq!(bar::size(&st, &sh, ctx, Island::Status).0, one);
+        for i in 2..=5 {
             let mut other = st.tray[0].clone();
             other.pin_key = format!("app:chat:{i}");
             st.cfg.bar.toggle_tray_pin(&other.pin_key);
             st.tray.push(other);
         }
-        let width = bar::size(&st, &sh, ctx, Island::Tray).0;
-        assert!(width > 42.0 && width <= ctx.w * 0.2);
+        let five = bar::size(&st, &sh, ctx, Island::Status).0;
+        assert!((five - base - 5.0 * 32.0).abs() < 0.01);
+        let shown = islands(&st, &sh, &mut ctx, None);
+        assert!(shown.iter().all(|(i, _)| *i != Island::Tray));
+        assert!(shown.iter().any(|(i, _)| *i == Island::Status && r_w(&shown, *i) >= five));
+    }
+    fn r_w(v: &[(Island, Rect)], i: Island) -> f32 {
+        v.iter().find(|(k, _)| *k == i).map_or(0.0, |(_, r)| r.w)
     }
 
     #[test]

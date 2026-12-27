@@ -74,7 +74,7 @@ pub fn topics(w: &What) -> u32 {
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | TRAY | ICONS,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
@@ -104,8 +104,8 @@ pub fn topics(w: &What) -> u32 {
 /// What a surface is, in two parts: the panel around the list, and the list in it. The month
 /// in Home is in neither: opening it only makes the panel taller, painted in place.
 pub struct Key {
-    shell: String,
-    content: String,
+    pub(crate) shell: String,
+    pub(crate) content: String,
 }
 
 /// How much of a surface a change replaces.
@@ -145,7 +145,9 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        // Opening, closing or switching a folder keeps the panel and its chrome; only
+        // the pinned list changes. Its local transition is run by the folder motion.
+        What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), st.start_folder.clone().unwrap_or_default()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         w => (format!("{w:?}"), String::new()),
@@ -240,7 +242,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, russian: false, accent: None };
         let mut st = State::new(Default::default(), look);
         let home = key(&st, &What::Home);
         st.tab = Tab::Todo;
@@ -255,5 +257,19 @@ mod tests {
         assert_eq!(change(&key(&st, &What::Quick(Quick::Main)), &key(&st, &What::Quick(Quick::Wifi))), Change::Page);
         assert_eq!(change(&key(&st, &What::Welcome(0)), &key(&st, &What::Welcome(1))), Change::Page);
         assert_eq!(change(&home, &key(&st, &What::Settings(Page::General))), Change::Page);
+    }
+
+    #[test]
+    fn an_open_folder_keeps_the_start_shell() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, russian: false, accent: None };
+        let mut st = State::new(Default::default(), look);
+        let closed = key(&st, &What::Start);
+        st.start_folder = Some("f1".into());
+        let open = key(&st, &What::Start);
+        // The chrome stays; only the list changes, so Start's folder motion runs instead
+        // of a page transition.
+        assert_eq!(change(&closed, &open), Change::Content);
+        st.start_folder = Some("f2".into());
+        assert_eq!(change(&open, &key(&st, &What::Start)), Change::Content);
     }
 }

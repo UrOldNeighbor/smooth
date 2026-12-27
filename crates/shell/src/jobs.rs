@@ -28,6 +28,8 @@ pub enum Msg {
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    /// Windows' Night Light state may have changed; read it again.
+    NightLight,
     Screens(Vec<os::power::Screen>),
     InUse(os::privacy::InUse),
     Notes(os::notify::Event),
@@ -193,6 +195,12 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
+/// Let the interface know when Night Light changes in Windows or from here.
+pub fn night_light(link: &Link) {
+    let post = link.post(|()| Msg::NightLight);
+    os::nightlight::watch(move || post(()));
+}
+
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
 pub fn stats(link: &Link) -> Sender<Option<bool>> {
     let (tx, rx) = channel::<Option<bool>>();
@@ -306,7 +314,7 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = if smooth_core::i18n::russian() { "ru" } else if smooth_core::i18n::polish() { "pl" } else { "en" };
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));

@@ -143,6 +143,7 @@ pub struct SystemLook {
     pub animations: bool,
     pub h24: bool,
     pub polish: bool,
+    pub russian: bool,
     /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
     pub accent: Option<u32>,
 }
@@ -160,6 +161,7 @@ pub fn system_look() -> SystemLook {
             animations: anim.as_bool(),
             h24,
             polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            russian: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x19 || text(&lang).starts_with("ru"),
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
@@ -299,6 +301,77 @@ pub fn user_name() -> String {
         }
     }
     std::env::var("USERNAME").unwrap_or_default()
+}
+
+/// The current user's security identifier as text (`S-1-5-...`).
+pub fn user_sid() -> Option<String> {
+    use windows::Win32::Security::*;
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut n = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut n);
+        if n == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        // Aligned storage for TOKEN_USER and the SID that follows it.
+        let mut words = vec![0usize; (n as usize).div_ceil(std::mem::size_of::<usize>())];
+        let ok = GetTokenInformation(token, TokenUser, Some(words.as_mut_ptr() as _), n, &mut n).is_ok();
+        let _ = CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let user = &*(words.as_ptr() as *const TOKEN_USER);
+        let sid = user.User.Sid.0 as *const u8;
+        if sid.is_null() {
+            return None;
+        }
+        let revision = *sid;
+        let count = *sid.add(1) as usize;
+        let mut authority = 0u64;
+        for i in 0..6 {
+            authority = (authority << 8) | *sid.add(2 + i) as u64;
+        }
+        let mut out = format!("S-{revision}-{authority}");
+        let mut at = sid.add(8);
+        for _ in 0..count {
+            let sub = (at as *const u32).read_unaligned();
+            out.push('-');
+            out.push_str(&sub.to_string());
+            at = at.add(4);
+        }
+        Some(out)
+    }
+}
+
+/// The current user's Windows account picture file, highest resolution available.
+pub fn user_picture_path() -> Option<String> {
+    let sid = user_sid()?;
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}");
+    for name in ["Image1080", "Image448", "Image424", "Image240", "Image208", "Image192", "Image96", "Image64", "Image48", "Image40", "Image32"] {
+        if let Some(path) = reg_text(HKEY_LOCAL_MACHINE, &key, name) {
+            let path = path.trim_matches('\0').trim().to_string();
+            if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(appdata).join(r"Microsoft\Windows\AccountPictures");
+        for ext in ["jpg", "jpeg", "png", "bmp"] {
+            let path = dir.join(format!("{sid}.{ext}"));
+            if path.is_file() {
+                return Some(path.to_string_lossy().into_owned());
+            }
+        }
+    }
+    for path in [r"C:\ProgramData\Microsoft\User Account Pictures\user.png", r"C:\ProgramData\Microsoft\User Account Pictures\user.bmp"] {
+        if std::path::Path::new(path).is_file() {
+            return Some(path.to_string());
+        }
+    }
+    None
 }
 
 pub mod session {

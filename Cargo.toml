@@ -15,12 +15,15 @@ smooth-core = { path = "crates/core" }
 smooth-motion = { path = "crates/motion" }
 smooth-compose = { path = "crates/compose" }
 smooth-platform = { path = "crates/platform" }
+aes = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.9"
 windows-numerics = "0.3"
 windows-collections = "0.3"
 windows-core = "=0.62.2"
+win-nightlight-lib = "=0.6.0"
+win-nightlight-watch = "=0.6.0"
 
 # Pinned: 0.100+ reorganised the whole Win32 surface. Migrate in one go, not by accident.
 [workspace.dependencies.windows]

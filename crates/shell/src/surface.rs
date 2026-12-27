@@ -1,7 +1,8 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::folder_motion::FolderMotion;
+use crate::state::{Act, Field, State, What};
+use crate::ui::{draw_sprite, Ctx, Drawn, Out, Role, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
@@ -42,6 +43,9 @@ pub fn px(r: Rect, k: f32) -> Rect {
 pub enum Place {
     Chrome(usize),
     Body(usize),
+    /// The transparent input guard of an open folder: it stands between the folder's card
+    /// and everything else on the page. A click on it only asks for the folder to close.
+    Guard,
 }
 
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
@@ -98,7 +102,9 @@ impl Body {
                 continue;
             }
             let y = i as f32 * TILE;
-            let h = TILE.min(self.total - y).max(1.0);
+            // Keep the strip layers at a fixed height: resizing their drawing surfaces
+            // every frame while the menu grows or shrinks is expensive. The viewport clip hides the tail.
+            let h = TILE;
             let fresh = !self.strips.contains_key(&i);
             if fresh {
                 self.strips.insert(i, cx.gfx.layer()?);
@@ -151,6 +157,24 @@ impl Body {
             }
         }
         Ok(())
+    }
+    /// A Start folder opening or closing changes only the viewport height; keep the
+    /// layers and just resize the clip and frames, instead of making new ones every frame.
+    fn resize(&mut self, cx: &Cx, area: Rect, total: f32) -> Result<()> {
+        let k = cx.scale;
+        let a = px(area, k);
+        self.clip.SetOffset(Vector3 { X: a.x, Y: a.y, Z: 0.0 })?;
+        self.clip.SetSize(Vector2 { X: a.w, Y: a.h })?;
+        self.area = area;
+        self.total = total;
+        self.hover.resize(a.w, (total * k).max(1.0))?;
+        // These are made for the size of the list; the next paint makes them anew.
+        for f in [self.ring.take(), self.focus.take()].into_iter().flatten() {
+            let _ = self.scroller.Children().and_then(|c| c.Remove(&f.visual));
+        }
+        self.scroll = self.scroll.clamp(0.0, self.limit());
+        glide(&self.scroller, 0.0, -(self.scroll * k).round(), None)?;
+        self.mark(k, None)
     }
     /// Scroll no further than it takes to see all of `r`.
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
@@ -226,6 +250,14 @@ pub const STEP: f32 = 6.0;
 
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
+/// The shared blurred layer of the pinned tiles that stay inactive while a folder is open.
+/// It belongs to one `Body` and is thrown away with it when the body is rebuilt.
+struct InactiveTiles {
+    layer: Layer,
+    effect: windows::UI::Composition::CompositionEffectBrush,
+    dims: (i32, i32),
+}
+
 pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
@@ -245,6 +277,21 @@ pub struct Page {
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     pub out: Out,
+    /// The folder whose opening, closing or switch is running in the compositor.
+    start_motion: Option<FolderMotion>,
+    /// The folder state last painted into the steady layers.
+    start_folder: Option<String>,
+    /// The shell should repaint once because a folder motion has settled.
+    want_paint: bool,
+    /// Other pinned tiles drawn once into one layer and shown blurred behind the strips.
+    start_inactive: Option<InactiveTiles>,
+    /// The open folder's card in the scrolled part's content coordinates, for the input guard.
+    folder_panel: Option<Rect>,
+    /// The input guard itself: no visual, no highlight, only closes the open folder when clicked.
+    folder_guard: Spot,
+    /// The dragged tile above a compositor folder transition, so it stays visible while the
+    /// folder folds away mid-drag.
+    drag_preview: Layer,
 }
 
 impl Page {
@@ -253,6 +300,8 @@ impl Page {
         let (root, above) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let chrome = cx.gfx.layer()?;
         root.Children()?.InsertAtTop(&chrome.visual)?;
+        let drag_preview = cx.gfx.layer()?;
+        drag_preview.visual.SetIsVisible(false)?;
         glass.content.Children()?.InsertAtTop(&root)?;
         glass.above.Children()?.InsertAtTop(&above)?;
         Ok(Page {
@@ -272,7 +321,57 @@ impl Page {
             turned: false,
             held: None,
             out: Out::default(),
+            start_motion: None,
+            start_folder: None,
+            want_paint: false,
+            start_inactive: None,
+            folder_panel: None,
+            folder_guard: Spot {
+                r: Rect::default(),
+                act: Act::StartFolder(None),
+                alt: Act::StartFolder(None),
+                label: smooth_core::i18n::tr("Back").into(),
+                detail: String::new(),
+                role: Role::Button,
+                glow: None,
+                value: 0.0,
+                tip: None,
+                drag: None,
+                start: None,
+                take: None,
+                pic: None,
+            },
+            drag_preview,
         })
+    }
+
+    /// Keep the dragged tile above a folder transition while the drag continues. With no
+    /// folder motion the steady body paints the floating tile itself, as before.
+    fn sync_drag_preview(&mut self, cx: &Cx) -> Result<()> {
+        if self.start_motion.is_none() || cx.st.start_drag.is_none() {
+            self.drag_preview.visual.SetIsVisible(false)?;
+            return Ok(());
+        }
+        let (Some(b), Some(drag)) = (&self.body, &cx.st.start_drag) else {
+            self.drag_preview.visual.SetIsVisible(false)?;
+            return Ok(());
+        };
+        views::start::paint_drag_preview_layer(&self.drag_preview, cx);
+        let cw = views::start::BODY_WIDTH / views::start::COLS as f32;
+        let r = rect(b.area.x + drag.body.0 - drag.grab.0, b.area.y - b.scroll + drag.body.1 - drag.grab.1, cw, views::start::TILE);
+        let k = cx.scale;
+        self.drag_preview.visual.SetOffset(Vector3 { X: (r.x * k).round(), Y: (r.y * k).round(), Z: 0.0 })?;
+        let _ = self.root.Children().and_then(|c| c.Remove(&self.drag_preview.visual));
+        self.root.Children()?.InsertAtTop(&self.drag_preview.visual)?;
+        self.drag_preview.visual.SetIsVisible(true)?;
+        Ok(())
+    }
+
+    /// Whether clicks and hovers outside the open folder's card must go to the guard.
+    /// It stays up during a closing motion until that motion has finished, so background
+    /// tiles become interactive only after the closing animation has completed.
+    fn folder_guard_active(&self) -> bool {
+        self.folder_panel.is_some() || (self.start_motion.is_some() && self.start_folder.is_none())
     }
 
     fn drop_part(&self, v: &impl Interface) {
@@ -315,26 +414,42 @@ impl Page {
         match self.out.body {
             Some((area, total)) => {
                 if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
-                    let was = self.body.take();
-                    let mut b = Body::new(cx, &self.root, area, total)?;
-                    if swap {
-                        b.scroll = 0.0;
-                        fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        if let Some(old) = was {
-                            self.retire(cx, old)?;
+                    // While a Start folder opens or closes, its viewport height changes every frame.
+                    // Resizing the existing list keeps its layers instead of making new ones each time.
+                    let resize = !swap
+                        && matches!(w, What::Start)
+                        && (total - area.h).abs() < 0.01
+                        && self.body.as_ref().is_some_and(|b| b.area.x == area.x && b.area.y == area.y && b.area.w == area.w && b.limit() == 0.0);
+                    if resize {
+                        self.body.as_mut().unwrap().resize(cx, area, total)?;
+                    } else {
+                        // The blurred inactive layer lives inside the old body's scroller.
+                        // When the body is rebuilt it goes away with the old list; a new one
+                        // is made for the new scroller instead of moving a visual between
+                        // discarded containers.
+                        self.start_inactive = None;
+                        let was = self.body.take();
+                        let mut b = Body::new(cx, &self.root, area, total)?;
+                        if swap {
+                            b.scroll = 0.0;
+                            fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                            if let Some(old) = was {
+                                self.retire(cx, old)?;
+                            }
+                        } else if let Some(old) = was {
+                            self.drop_part(&old.clip);
+                            b.scroll = old.scroll.clamp(0.0, b.limit());
+                            glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                         }
-                    } else if let Some(old) = was {
-                        self.drop_part(&old.clip);
-                        b.scroll = old.scroll.clamp(0.0, b.limit());
-                        glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
+                        // It must be in its place before it is seen for the first time.
+                        b.mark(k, None)?;
+                        self.body = Some(b);
                     }
-                    // It must be in its place before it is seen for the first time.
-                    b.mark(k, None)?;
-                    self.body = Some(b);
                 }
                 self.body.as_mut().unwrap().paint(cx, w, true)?;
             }
             None => {
+                self.start_inactive = None;
                 if let Some(b) = self.body.take() {
                     if swap {
                         self.retire(cx, b)?;
@@ -348,6 +463,60 @@ impl Page {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
             self.focus(cx, w, None)?;
+        }
+        let folder_view = matches!(w, What::Start) && cx.st.start_folder.is_some() && cx.st.draft(Field::Search).trim().is_empty();
+        self.start_folder = if matches!(w, What::Start) { cx.st.start_folder.clone() } else { None };
+        self.folder_panel = if folder_view { self.body.as_ref().and_then(|b| b.out.panel) } else { None };
+        self.folder_guard.r = rect(0.0, 0.0, at.w, at.h);
+        self.paint_start_inactive(cx, w)?;
+        self.sync_drag_preview(cx)?;
+        Ok(())
+    }
+
+    /// Keeps the shared layer of inactive pinned tiles up to date. While a folder is open
+    /// the strips leave the top-level tiles out (they only register their places), and
+    /// this layer sits behind them: painted once, dimmed and blurred by one compositor
+    /// effect. With no folder open the layer is hidden and the strips paint every tile.
+    fn paint_start_inactive(&mut self, cx: &Cx, w: &What) -> Result<()> {
+        let active = matches!(w, What::Start) && cx.st.start_folder.is_some() && cx.st.draft(Field::Search).trim().is_empty();
+        if !active {
+            if let Some(inv) = &self.start_inactive {
+                let _ = inv.layer.visual.SetIsVisible(false);
+            }
+            return Ok(());
+        }
+        let Some(scroller) = self.body.as_ref().map(|b| b.scroller.clone()) else { return Ok(()) };
+        let snap = views::start::snapshot(cx.st, views::start::BODY_WIDTH, cx.st.start_folder.as_deref());
+        if snap.top.is_empty() {
+            if let Some(inv) = &self.start_inactive {
+                let _ = inv.layer.visual.SetIsVisible(false);
+            }
+            return Ok(());
+        }
+        let k = cx.scale;
+        let sigma = views::start::OTHER_TILES_BLUR * k;
+        let height = snap.pins_height.max(1.0);
+        let dims = (((views::start::BODY_WIDTH * k).ceil().max(1.0)) as i32, ((height * k).ceil().max(1.0)) as i32);
+        if self.start_inactive.is_none() {
+            let layer = cx.gfx.layer()?;
+            views::start::paint_inactive_tiles(&layer, cx, &snap.top, height);
+            let effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, layer.brush(), sigma)?;
+            layer.visual.SetBrush(&effect)?;
+            layer.visual.SetOpacity(1.0 - views::start::OTHER_TILES_DIM)?;
+            scroller.Children()?.InsertAtBottom(&layer.visual)?;
+            layer.visual.SetIsVisible(true)?;
+            self.start_inactive = Some(InactiveTiles { layer, effect, dims });
+        } else {
+            let inv = self.start_inactive.as_mut().unwrap();
+            views::start::paint_inactive_tiles(&inv.layer, cx, &snap.top, height);
+            if inv.dims != dims {
+                let effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, inv.layer.brush(), sigma)?;
+                inv.layer.visual.SetBrush(&effect)?;
+                inv.effect = effect;
+                inv.dims = dims;
+            }
+            inv.layer.visual.SetOpacity(1.0 - views::start::OTHER_TILES_DIM)?;
+            inv.layer.visual.SetIsVisible(true)?;
         }
         Ok(())
     }
@@ -576,6 +745,7 @@ impl Page {
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
         let k = cx.scale;
         let frame = match p {
+            Place::Guard => return Ok(()),
             Place::Chrome(_) => self.hover.as_ref(),
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
         };
@@ -609,9 +779,16 @@ impl Page {
 
     /// What is at a point of the page. Later spots lie on top of earlier ones.
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
+        let guarded = self.folder_guard_active();
         if let Some(b) = self.body.as_ref().filter(|b| b.area.contains(x, y)) {
             let (bx, by) = (x - b.area.x, y - b.area.y + b.scroll);
+            if guarded && !self.folder_panel.is_some_and(|r| r.contains(bx, by)) {
+                return Some(Place::Guard);
+            }
             return b.out.spots.iter().rposition(|s| s.r.contains(bx, by)).map(Place::Body);
+        }
+        if guarded {
+            return Some(Place::Guard);
         }
         self.out.spots.iter().rposition(|s| s.r.contains(x, y)).map(Place::Chrome)
     }
@@ -619,6 +796,7 @@ impl Page {
         match p {
             Place::Chrome(i) => self.out.spots.get(i),
             Place::Body(i) => self.body.as_ref()?.out.spots.get(i),
+            Place::Guard => Some(&self.folder_guard),
         }
     }
     /// Where a spot is on the page, scrolling included.
@@ -655,6 +833,19 @@ impl Page {
             b.out.caret.map(|r| r.offset(b.area.x, b.area.y - b.scroll))
         })
     }
+    /// A point of the page in the scrolled body's content coordinates.
+    pub fn body_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let b = self.body.as_ref()?;
+        Some((x - b.area.x, y - b.area.y + b.scroll))
+    }
+    /// Width of the scrolled body, in interface units.
+    pub fn body_width(&self) -> Option<f32> {
+        Some(self.body.as_ref()?.area.w)
+    }
+    /// The visible viewport of the scrolled body, in page coordinates.
+    pub fn body_visible(&self) -> Option<Rect> {
+        Some(self.body.as_ref()?.area)
+    }
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
@@ -686,7 +877,7 @@ impl Page {
                     done[1] = true;
                 }
             }
-            None => {}
+            Some((Place::Guard, _, _)) | None => {}
         }
         if let Some(f) = self.hover.as_ref().filter(|_| !done[0]) {
             f.hide(time)?;
@@ -709,6 +900,7 @@ impl Page {
         let k = cx.scale;
         let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
         match p {
+            Place::Guard => Ok(()),
             Place::Chrome(_) => {
                 if self.focus.is_none() {
                     let f = make(self.size.w, self.size.h)?;
@@ -739,6 +931,10 @@ impl Page {
     }
     /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
     pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
+        // A folder transition owns the grid for the moment; scrolling resumes after it.
+        if self.start_motion.is_some() {
+            return Ok(false);
+        }
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
         match self.body.as_mut().filter(|b| b.limit() > 0.0) {
             Some(b) => b.go(cx, w, b.scroll + by, spring).map(|_| true),
@@ -755,6 +951,19 @@ impl Page {
         let _ = glass.above.Children().and_then(|c| c.Remove(&self.above));
     }
     fn tick(&mut self, now: Instant) -> Option<Instant> {
+        let mut next: Option<Instant> = None;
+        if let Some(m) = &self.start_motion {
+            if now >= m.finish_at() {
+                let m = self.start_motion.take().unwrap();
+                let (root, _state) = m.into_parts();
+                let _ = self.root.Children().and_then(|c| c.Remove(&root));
+                let _ = self.drag_preview.visual.SetIsVisible(false);
+                self.show_steady();
+                self.want_paint = true;
+            } else {
+                next = Some(m.finish_at());
+            }
+        }
         // Touching the compositor without need would wake this thread again, forever.
         self.gone.retain(|(host, v, t)| {
             if now >= *t {
@@ -762,7 +971,30 @@ impl Page {
             }
             now < *t
         });
-        self.gone.iter().map(|g| g.2).min()
+        self.gone.iter().map(|g| g.2).min().into_iter().chain(next).min()
+    }
+
+    /// Keep the steady layers painted at the target in place but out of sight while
+    /// the local folder motion runs.
+    fn hide_steady(&self) {
+        let _ = self.chrome.visual.SetIsVisible(false);
+        if let Some(b) = &self.body {
+            let _ = b.clip.SetIsVisible(false);
+        }
+        if let Some(inv) = &self.start_inactive {
+            let _ = inv.layer.visual.SetIsVisible(false);
+        }
+    }
+
+    fn show_steady(&self) {
+        let _ = self.chrome.visual.SetIsVisible(true);
+        if let Some(b) = &self.body {
+            let _ = b.clip.SetIsVisible(true);
+        }
+    }
+
+    fn take_paint_request(&mut self) -> bool {
+        std::mem::take(&mut self.want_paint)
     }
 }
 
@@ -803,15 +1035,28 @@ impl Surface {
         if change == views::Change::InPlace && other && !views::flows(&self.what, what) {
             change = views::Change::Page;
         }
+        // Opening, closing or switching a folder inside Start is a local motion of the
+        // folder and the pinned grid, not a transition of the whole page.
+        if matches!(what, What::Start) && matches!(self.what, What::Start) && change == views::Change::Content {
+            return self.update_start_folder(cx, what, r, spring);
+        }
+        // While that motion runs, other paint requests wait for its settlement; the
+        // steady state is painted once with every change after it settles.
+        if matches!(what, What::Start) && self.page.start_motion.is_some() && change != views::Change::Page {
+            self.key = key;
+            self.what = what.clone();
+            self.rect = r;
+            self.page.sync_drag_preview(cx)?;
+            return self.glass.move_to(self.shape(cx, r), spring);
+        }
+        self.key = key;
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.
-            self.key = key;
             self.swapped = true;
             self.page.paint(cx, &self.glass, what, r, true)?;
         } else if change == views::Change::Page {
-            self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
             let mut next = Page::new(cx, &self.glass)?;
             // The selection frame crosses over from the old page.
@@ -844,6 +1089,55 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
+    /// Whether a folder opening/closing motion is running on this surface.
+    pub fn start_motion_active(&self) -> bool {
+        self.page.start_motion.is_some()
+    }
+
+    pub(crate) fn take_paint_request(&mut self) -> bool {
+        self.page.take_paint_request()
+    }
+
+    /// The local Start folder transition. The steady target page is painted once (it
+    /// gives the new places and the layer to show when the motion ends), then hidden
+    /// while the compositor moves the folder card, its content and the pinned tiles.
+    fn update_start_folder(&mut self, cx: &Cx, what: &What, r: Rect, spring: Option<Spring>) -> Result<()> {
+        let now = Instant::now();
+        let new_folder = cx.st.start_folder.clone();
+        let old_key_folder = if self.key.content.is_empty() { None } else { Some(self.key.content.clone()) };
+        let (old_folder, prev_state, prev_root) = match self.page.start_motion.take() {
+            Some(m) => {
+                let (root, state) = m.into_parts();
+                (state.target_folder(), Some(state), Some(root))
+            }
+            None => (self.page.start_folder.clone().or(old_key_folder), None, None),
+        };
+        if let Some(root) = prev_root {
+            let _ = self.page.root.Children().and_then(|c| c.Remove(&root));
+        }
+        let old_snapshot = views::start::snapshot_for_motion(cx.st, views::start::BODY_WIDTH, old_folder.as_deref());
+        let new_snapshot = views::start::snapshot_for_motion(cx.st, views::start::BODY_WIDTH, new_folder.as_deref());
+        self.key = views::key(cx.st, what);
+        self.what = what.clone();
+        self.swapped = true;
+        self.page.paint(cx, &self.glass, what, r, false)?;
+        self.rect = r;
+        let geo = if new_folder.is_some() { cx.motion.panel() } else { cx.motion.retreat() };
+        if let Some(geo) = geo {
+            let pitch = (self.page.size.w, self.page.size.h);
+            let motion = FolderMotion::build(cx, &self.page.root, &self.glass, pitch, &old_snapshot, &new_snapshot, old_folder.as_deref(), new_folder.as_deref(), prev_state, geo, now)?;
+            self.page.hide_steady();
+            self.page.start_motion = Some(motion);
+        } else {
+            self.page.show_steady();
+        }
+        self.page.sync_drag_preview(cx)?;
+        self.page.start_folder = new_folder;
+        let _ = self.page.hover(cx, None);
+        let _ = self.page.focus(cx, what, None);
+        self.glass.move_to(self.shape(cx, r), spring)
+    }
+
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
         self.glass.style(style, &cx.st.pal)?;

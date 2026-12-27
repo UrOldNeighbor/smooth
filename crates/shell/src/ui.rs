@@ -117,6 +117,8 @@ pub struct Spot {
     pub tip: Option<String>,
     /// Can be dragged along the bar.
     pub drag: Option<String>,
+    /// Can be dragged in Start, from this place.
+    pub start: Option<StartSource>,
     /// Something of the stash that can be dragged into other programs.
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
@@ -157,6 +159,8 @@ impl PartialEq for Drawn {
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
+    /// The open folder's container in the scrolled part's own coordinates, if there is one.
+    pub panel: Option<Rect>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     pub caret: Option<Rect>,
@@ -234,6 +238,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             value: 0.0,
             tip: None,
             drag: None,
+            start: None,
             take: None,
             pic: None,
         });
@@ -347,15 +352,19 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// Draw an app or file picture, or its first letter until it arrives.
     pub fn picture(&self, i: &IconRef, r: Rect) {
+        self.picture_alpha(i, r, 1.0);
+    }
+    /// The same picture at an opacity, for things that are fading in or out.
+    pub fn picture_alpha(&self, i: &IconRef, r: Rect, opacity: f32) {
         // Out of sight there is no need to load anything either.
-        if !self.p.sees(r) {
+        if opacity <= 0.0 || !self.p.sees(r) {
             return;
         }
         match i {
-            IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
+            IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text.alpha(self.c.text.a * opacity)),
             IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
-                Some(b) => self.p.image_fit(&b, r, 1.0),
-                None => letter(self.p, &self.c, &self.st.app_name(k), r),
+                Some(b) => self.p.image_fit(&b, r, opacity.clamp(0.0, 1.0)),
+                None => letter_at(self.p, &self.c, &self.st.app_name(k), r, opacity),
             },
         }
     }
@@ -382,9 +391,14 @@ impl<'a, 'p> Ui<'a, 'p> {
 }
 
 pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
-    p.fill(r, r.h * 0.26, c.track);
+    letter_at(p, c, name, r, 1.0);
+}
+
+fn letter_at(p: &Painter, c: &Palette, name: &str, r: Rect, opacity: f32) {
+    let a = opacity.clamp(0.0, 1.0);
+    p.fill(r, r.h * 0.26, c.track.alpha(c.track.a * a));
     let l: String = name.chars().next().unwrap_or('?').to_uppercase().collect();
-    p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim, Align::Center));
+    p.text(&l, r, Ui::style(r.h * 0.5, 600, c.dim.alpha(c.dim.a * a), Align::Center));
 }
 
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
@@ -413,5 +427,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    format!("{} {u}", if smooth_core::i18n::polish() || smooth_core::i18n::russian() { s.replace('.', ",") } else { s })
 }

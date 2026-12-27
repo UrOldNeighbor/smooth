@@ -7,7 +7,7 @@ use smooth_core::tasks::Shortcut;
 use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::DeleteObject;
+use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP};
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
@@ -231,7 +231,7 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
         }
         let f: IShellItemImageFactory = it.cast().ok()?;
         let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
-        let p = image::from_hbitmap(b);
+        let p = shell_pixels(b);
         let _ = DeleteObject(b.into());
         p.map(image::trim)
     }
@@ -246,8 +246,19 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
         let mut h = HICON::default();
         if flags & GIL_NOTFILENAME == 0 {
             SHDefExtractIconW(PCWSTR(path.as_ptr()), index, 0, Some(&mut h), None, px as u32).ok().ok()?;
-        } else {
-            x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, px as u32).ok()?;
+        } else if x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, px as u32).is_err() || h.is_invalid() {
+            // Some shell icon handlers name the program but cannot extract through
+            // `Extract`. For a real program file its first icon is the one Explorer shows.
+            let file = String::from_utf16_lossy(&path[..path.iter().position(|c| *c == 0).unwrap_or(path.len())]);
+            let ext = Path::new(&file).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !matches!(ext.as_str(), "exe" | "dll" | "ico") || !Path::new(&file).is_file() {
+                return None;
+            }
+            h = HICON::default();
+            SHDefExtractIconW(PCWSTR(path.as_ptr()), 0, 0, Some(&mut h), None, px as u32).ok().ok()?;
+        }
+        if h.is_invalid() {
+            return None;
         }
         let p = image::from_hicon(h);
         let _ = DestroyIcon(h);
@@ -259,10 +270,21 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
     unsafe {
         let f: IShellItemImageFactory = item(path).ok()?.cast().ok()?;
         let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT).ok()?;
-        let p = image::from_hbitmap(b);
+        let p = shell_pixels(b);
         let _ = DeleteObject(b.into());
         p
     }
+}
+
+/// `IShellItemImageFactory::GetImage` hands over a 32-bit bitmap whose alpha is straight
+/// (not premultiplied): transparent pixels may still carry white or bright colour. Every
+/// other picture Smooth keeps is premultiplied BGRA, so premultiply here once, before
+/// trimming or scaling. Without this, filtering and blending treat those colours as light
+/// and draw a bright fringe around the icon (or a white rectangle behind it).
+fn shell_pixels(b: HBITMAP) -> Option<Pixels> {
+    let mut p = image::from_hbitmap(b)?;
+    image::premultiply(&mut p);
+    Some(p)
 }
 /// Open a picture where it can be drawn on: in the Snipping Tool, or in whatever edits pictures here.
 pub fn draw_on(path: &str) -> bool {
@@ -298,6 +320,22 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
         Some(f) => image::load(&f.to_string_lossy(), px as u32).ok(),
         None => icon(&root.join("steam.exe").to_string_lossy().replace('/', "\\"), px),
     }
+}
+
+/// Whether an id taken from a Windows Start layout still points at something
+/// Windows can open: an installed app in AppsFolder, a Steam link or a file.
+pub fn start_id_exists(id: &str) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    if id.starts_with("steam:") {
+        return true;
+    }
+    let direct = id.contains(":\\") || id.starts_with("\\\\") || id.starts_with("::");
+    if direct && !id.starts_with("::") {
+        return Path::new(id).is_file();
+    }
+    item(id).is_ok()
 }
 
 pub fn launch(id: &str, admin: bool) -> bool {

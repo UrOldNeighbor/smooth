@@ -2,7 +2,7 @@
 use crate::color::Color;
 use crate::feeds::Town;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 macro_rules! choice {
@@ -55,9 +55,13 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Pl, Ru });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(
+    /// Whether Start takes the height of its pinned grid, or a fixed number of rows.
+    StartHeight { Auto, Fixed }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -189,21 +193,98 @@ pub struct Bar {
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
-    pub start_pins: Option<Vec<String>>,
+    pub start_pins: Option<Vec<StartItem>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    /// Unpinned notification icon identities, in their own saved order.
+    pub tray_order: Vec<String>,
+}
+
+/// One place in Start: an app, or a folder of two or more apps. The old list of
+/// app ids remains readable as apps; a folder is written as an inline table.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StartItem {
+    App(String),
+    Folder(StartFolder),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StartFolder {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub apps: Vec<String>,
+}
+
+/// Remove duplicate apps and folder ids, drop empty folders, and let a folder
+/// with only one app dissolve into that app in the same place.
+pub fn normalize_start_items(items: &mut Vec<StartItem>) {
+    let mut apps = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in std::mem::take(items) {
+        match item {
+            StartItem::App(id) => {
+                if !id.is_empty() && apps.insert(id.clone()) {
+                    out.push(StartItem::App(id));
+                }
+            }
+            StartItem::Folder(folder) => {
+                let mut kept = Vec::with_capacity(folder.apps.len());
+                for app in folder.apps {
+                    if !app.is_empty() && apps.insert(app.clone()) {
+                        kept.push(app);
+                    }
+                }
+                let name = folder.name.trim().to_string();
+                if kept.len() == 1 {
+                    out.push(StartItem::App(kept.pop().unwrap()));
+                } else if kept.len() > 1 {
+                    let mut id = folder.id.trim().to_string();
+                    if id.is_empty() || ids.contains(&id) {
+                        let mut n = ids.len() + 1;
+                        loop {
+                            let next = format!("f{n}");
+                            if !ids.contains(&next) {
+                                id = next;
+                                break;
+                            }
+                            n += 1;
+                        }
+                    }
+                    ids.insert(id.clone());
+                    out.push(StartItem::Folder(StartFolder { id, name, apps: kept }));
+                }
+            }
+        }
+    }
+    *items = out;
+}
+
+/// Take an app out of Start, wherever it is, and repair the folders left behind.
+pub fn start_remove_app(items: &mut Vec<StartItem>, id: &str) {
+    for item in items.iter_mut() {
+        if let StartItem::Folder(folder) = item {
+            folder.apps.retain(|app| app != id);
+        }
+    }
+    items.retain(|item| !matches!(item, StartItem::App(app) if app == id));
+    normalize_start_items(items);
 }
 
 impl Bar {
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
-        } else {
-            self.tray_pins.push(key.to_owned());
-            if !self.order.contains(&Island::Tray) {
-                let at = self.order.iter().position(|i| *i == Island::Status).unwrap_or(0);
-                self.order.insert(at, Island::Tray);
+            if !self.tray_order.iter().any(|k| k == key) {
+                self.tray_order.push(key.to_owned());
             }
+        } else {
+            self.tray_order.retain(|k| k != key);
+            self.tray_pins.push(key.to_owned());
         }
     }
 }
@@ -240,6 +321,15 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Start grows with its pinned rows, or keeps room for `start_rows` rows.
+    pub start_height: StartHeight,
+    /// Rows of pinned apps and folders kept in view in fixed height, 1 to 10.
+    pub start_rows: u8,
+}
+
+impl SearchCfg {
+    pub const START_ROWS_MIN: u8 = 1;
+    pub const START_ROWS_MAX: u8 = 10;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,6 +430,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            tray_order: vec![],
         }
     }
 }
@@ -355,7 +446,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, start_height: StartHeight::Auto, start_rows: 3 }
     }
 }
 impl Default for Alerts {
@@ -426,6 +517,13 @@ impl Config {
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        // Pinned tray icons now live inside the status pill; the old separate island is gone.
+        self.bar.order.retain(|i| *i != Island::Tray);
+        let mut seen = std::collections::HashSet::new();
+        self.bar.tray_pins.retain(|k| !k.is_empty() && seen.insert(k.clone()));
+        let pinned: std::collections::HashSet<String> = self.bar.tray_pins.iter().cloned().collect();
+        let mut seen = std::collections::HashSet::new();
+        self.bar.tray_order.retain(|k| !k.is_empty() && !pinned.contains(k) && seen.insert(k.clone()));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -436,6 +534,10 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        if let Some(items) = &mut self.bar.start_pins {
+            normalize_start_items(items);
+        }
+        self.search.start_rows = self.search.start_rows.clamp(SearchCfg::START_ROWS_MIN, SearchCfg::START_ROWS_MAX);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -478,21 +580,71 @@ mod tests {
     }
 
     #[test]
-    fn tray_pins_keep_their_order_and_their_place_on_the_bar() {
+    fn start_pins_keep_old_lists_and_round_trip_folders() {
+        let old = Config::parse("[bar]\nstart_pins = [\"a\", \"b\", \"c\"]\n");
+        assert_eq!(old.bar.start_pins, Some(vec![StartItem::App("a".into()), StartItem::App("b".into()), StartItem::App("c".into())]));
+        let mut c = old;
+        c.bar.start_pins = Some(vec![
+            StartItem::App("a".into()),
+            StartItem::Folder(StartFolder { id: "work".into(), name: "Work".into(), apps: vec!["b".into(), "c".into()] }),
+        ]);
+        let saved = toml::to_string_pretty(&c).unwrap();
+        assert_eq!(Config::parse(&saved).bar.start_pins, c.bar.start_pins, "{saved}");
+    }
+
+    #[test]
+    fn start_folders_are_repaired_without_losing_order() {
+        let mut items = vec![
+            StartItem::App("a".into()),
+            StartItem::Folder(StartFolder { id: "f1".into(), name: "  Work  ".into(), apps: vec!["b".into(), "b".into()] }),
+            StartItem::Folder(StartFolder { id: "f1".into(), name: "Two".into(), apps: vec!["c".into(), "d".into()] }),
+            StartItem::App("a".into()),
+            StartItem::Folder(StartFolder { id: "empty".into(), name: "Gone".into(), apps: vec!["c".into()] }),
+        ];
+        normalize_start_items(&mut items);
+        assert_eq!(
+            items,
+            vec![
+                StartItem::App("a".into()),
+                StartItem::App("b".into()),
+                StartItem::Folder(StartFolder { id: "f1".into(), name: "Two".into(), apps: vec!["c".into(), "d".into()] }),
+            ]
+        );
+        let mut c = Config::default();
+        c.bar.start_pins = Some(items);
+        c.bar.start_pins.as_mut().unwrap().push(StartItem::Folder(StartFolder { id: "f1".into(), name: "Dup".into(), apps: vec!["e".into(), "f".into()] }));
+        c.repair();
+        assert_eq!(c.bar.start_pins.as_ref().unwrap().len(), 4, "{:?}", c.bar.start_pins);
+        assert!(matches!(&c.bar.start_pins.as_ref().unwrap()[3], StartItem::Folder(f) if f.id != "f1" && f.apps == ["e", "f"]));
+    }
+
+    #[test]
+    fn tray_pins_and_background_order_stay_independent() {
         let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");
-        assert!(c.bar.tray_pins.is_empty() && !c.bar.order.contains(&Island::Tray));
+        assert!(c.bar.tray_pins.is_empty() && c.bar.tray_order.is_empty() && !c.bar.order.contains(&Island::Tray));
+        // The old separate tray island disappears from an existing order.
+        let old = Config::parse("[bar]\norder = [\"apps\", \"pill\", \"tray\", \"status\"]");
+        assert!(!old.bar.order.contains(&Island::Tray));
+        assert!(old.bar.order.contains(&Island::Status));
+
+        c.bar.tray_order = vec!["x".into(), "app:chat:1".into(), "y".into()];
         c.bar.toggle_tray_pin("app:chat:1");
         c.bar.toggle_tray_pin("guid:2222");
         assert_eq!(c.bar.tray_pins, ["app:chat:1", "guid:2222"]);
-        assert!(c.bar.order.windows(2).any(|pair| pair == [Island::Tray, Island::Status]));
+        assert_eq!(c.bar.tray_order, ["x", "y"], "pinning takes the icon out of the background order");
+        assert!(!c.bar.order.contains(&Island::Tray), "no separate tray pill is added to the bar");
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+
+        // Unpinning returns it to the background order at the end, without touching pinned order.
         c.bar.toggle_tray_pin("app:chat:1");
         assert_eq!(c.bar.tray_pins, ["guid:2222"]);
-        c.bar.order.rotate_left(1);
-        c.bar.toggle_tray_pin("guid:2222");
-        c.bar.toggle_tray_pin("app:chat:1");
-        assert_eq!(c.bar.order.last(), Some(&Island::Tray));
-        assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
+        assert_eq!(c.bar.tray_order, ["x", "y", "app:chat:1"]);
+        // A background order keeps its saved positions and ignores duplicates of pins.
+        c.bar.tray_order.insert(1, "guid:2222".into());
+        c.bar.tray_order.push("x".into());
+        c.repair();
+        assert_eq!(c.bar.tray_order, ["x", "y", "app:chat:1"]);
+        assert_eq!(c.bar.tray_pins, ["guid:2222"]);
     }
     #[test]
     fn one_bad_value_costs_one_value() {
@@ -522,5 +674,20 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+    }
+
+    #[test]
+    fn start_height_is_automatic_by_default_and_keeps_fixed_rows() {
+        let old = Config::parse("[search]\nrecent = false\n");
+        assert_eq!((old.search.start_height, old.search.start_rows), (StartHeight::Auto, 3));
+        let mut c = old;
+        c.search.start_height = StartHeight::Fixed;
+        c.search.start_rows = 8;
+        let text = toml::to_string_pretty(&c).unwrap();
+        let saved = Config::parse(&text);
+        assert_eq!((saved.search.start_height, saved.search.start_rows), (StartHeight::Fixed, 8), "{text}");
+        assert_eq!(Config::parse("[search]\nstart_rows = 0\n").search.start_rows, SearchCfg::START_ROWS_MIN);
+        assert_eq!(Config::parse("[search]\nstart_rows = 11\n").search.start_rows, SearchCfg::START_ROWS_MAX);
+        assert_eq!(Config::parse("[search]\nstart_height = \"unknown\"\n").search.start_height, StartHeight::Auto);
     }
 }

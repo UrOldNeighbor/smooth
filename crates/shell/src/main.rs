@@ -3,6 +3,7 @@ mod acts;
 mod app;
 mod clips;
 mod drop;
+mod folder_motion;
 mod guard;
 mod icons;
 mod input;
@@ -13,6 +14,8 @@ mod overlay;
 mod pick;
 mod render;
 mod search;
+mod start_drag;
+mod start_import;
 mod state;
 mod surface;
 mod take;
@@ -54,7 +57,14 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    smooth_core::i18n::set_polish(util::system_look().polish);
+    let look = util::system_look();
+    smooth_core::i18n::set_locale(if look.polish {
+        smooth_core::i18n::Locale::Pl
+    } else if look.russian {
+        smooth_core::i18n::Locale::Ru
+    } else {
+        smooth_core::i18n::Locale::En
+    });
     match first {
         "" | "--try" => run(first == "--try"),
         "--render" => {

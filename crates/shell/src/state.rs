@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, Island, StartItem};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -12,6 +12,8 @@ use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
+use smooth_core::Rect;
+use smooth_motion::Animated;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::RefCell;
@@ -111,6 +113,7 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    FolderName,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -124,6 +127,8 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    /// Number of pinned rows kept in view in Start.
+    StartRows,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +158,11 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    StartFolder(Option<String>),
+    StartImport,
+    ApplyStartImport(StartImportMode),
+    CancelStartImport,
+    UndoStartImport,
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -190,11 +200,16 @@ pub enum Act {
     EventDelete(usize),
     Field(Field),
     Submit(Field),
+    /// Apply the folder name being edited.
+    ApplyFolderName,
+    /// Cancel renaming the folder and restore its previous name.
+    CancelFolderName,
     Slide(Slide),
     Result(usize),
     Session(Session),
     Wifi(bool),
     Bluetooth(bool),
+    NightLight,
     Connect(String, bool),
     Disconnect,
     Output(String),
@@ -317,6 +332,114 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// Where a started drag came from: a top-level Start item, or a folder's app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartSource {
+    Top(usize),
+    FolderApp { folder: String, app: String },
+}
+
+/// Where a Start drag would put what it carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartTarget {
+    None,
+    /// A gap in the top-level grid, counted after a dragged top-level item was taken out.
+    TopGap(usize),
+    /// A gap inside the open folder, after its dragged app was taken out.
+    FolderGap(usize),
+    /// Add an app to an existing folder.
+    IntoFolder(String),
+    /// Hold over another top-level app long enough to make a folder with both.
+    Merge(String),
+}
+
+/// What is being dragged in Start, where from, and where it would land.
+#[derive(Clone, Debug)]
+pub struct StartDrag {
+    pub source: StartSource,
+    /// Stable animation key of the dragged tile.
+    pub key: String,
+    /// The pointer in the scrolled body's content coordinates.
+    pub body: (f32, f32),
+    /// The pointer's grip inside the dragged cell.
+    pub grab: (f32, f32),
+    pub target: StartTarget,
+    /// A top-level app under the pointer that becomes a folder target after a short rest.
+    pub pending_merge: Option<(String, Instant)>,
+}
+
+/// A tile's place in Start while it is being dragged to a new one.
+/// The compositor runs every other movement; this is the one the pointer leads.
+#[derive(Clone, Copy, Debug)]
+pub struct StartAnim {
+    pub x: Animated,
+    pub y: Animated,
+    pub w: Animated,
+    pub h: Animated,
+    pub alpha: Animated,
+}
+
+impl StartAnim {
+    pub fn new(r: Rect) -> Self {
+        Self { x: Animated::new(r.x), y: Animated::new(r.y), w: Animated::new(r.w), h: Animated::new(r.h), alpha: Animated::new(1.0) }
+    }
+    pub fn move_to(&mut self, now: Instant, r: Rect, spring: Option<smooth_motion::Spring>) {
+        self.x.go(now, r.x, spring);
+        self.y.go(now, r.y, spring);
+        self.w.go(now, r.w, spring);
+        self.h.go(now, r.h, spring);
+    }
+    pub fn rect(&self, now: Instant) -> Rect {
+        Rect { x: self.x.value(now), y: self.y.value(now), w: self.w.value(now).max(0.0), h: self.h.value(now).max(0.0) }
+    }
+    pub fn alpha_at(&self, now: Instant) -> f32 {
+        self.alpha.value(now).clamp(0.0, 1.0)
+    }
+    pub fn settled(&self, now: Instant) -> bool {
+        self.x.settled(now) && self.y.settled(now) && self.w.settled(now) && self.h.settled(now) && self.alpha.settled(now)
+    }
+}
+
+/// Which tray group an icon belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayZone {
+    Pinned,
+    Background,
+}
+
+/// A tray icon being reordered by dragging in its group.
+#[derive(Clone, Debug)]
+pub struct TrayDrag {
+    pub zone: TrayZone,
+    pub key: String,
+    /// Pointer in the active view's own units.
+    pub pointer: (f32, f32),
+    /// Offset of the pointer from the slot centre when the drag began.
+    pub offset: (f32, f32),
+    /// Whether the pointer is inside the group's allowed drop area.
+    pub over: bool,
+    /// Preview of the full saved order (absent icons keep their places).
+    pub order: Vec<String>,
+    /// Where the gap marking the future position glides to.
+    pub place: StartAnim,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartImportMode {
+    Replace,
+    Merge,
+}
+
+/// Pinned items read from Windows' Start menu, waiting for the user to choose replace or merge.
+#[derive(Clone, Debug)]
+pub struct StartImportPlan {
+    pub items: Vec<StartItem>,
+    pub apps: usize,
+    pub folders: usize,
+    pub skipped: Vec<String>,
+    pub duplicates: usize,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -363,6 +486,8 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    /// On, off, or unknown/unavailable; never set optimistically.
+    pub night_light: Option<bool>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -421,6 +546,29 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// The folder open inside Start, if any.
+    pub start_folder: Option<String>,
+    /// A tile being dragged in Start, if any.
+    pub start_drag: Option<StartDrag>,
+    /// Tile positions still gliding to their places in Start while a drag is active.
+    pub start_anim: HashMap<String, StartAnim>,
+    /// Thumbnails inside a folder tile's preview: existing ones glide to their new
+    /// places and an app dragged into the folder appears there smoothly.
+    pub folder_thumbs: HashMap<String, HashMap<String, StartAnim>>,
+    /// How far the rename confirm/cancel controls beside the folder name field are shown (0..1).
+    pub folder_edit_anim: Animated,
+    /// Pinned tray icons' places in the status pill, gliding while they appear or reorder.
+    pub tray_pin_anim: HashMap<String, StartAnim>,
+    /// Unpinned tray icons' places in the Quick settings background grid.
+    pub tray_bg_anim: HashMap<String, StartAnim>,
+    /// A tray icon being reordered in the status pill or the background grid.
+    pub tray_drag: Option<TrayDrag>,
+    /// Import from Windows Start menu waiting for a replace/merge choice.
+    pub start_import: Option<StartImportPlan>,
+    /// Result or error of the last Start import, shown in settings.
+    pub start_import_status: Option<String>,
+    /// Whether the undo file for the last import exists.
+    pub start_import_undo: bool,
 }
 
 impl State {
@@ -453,6 +601,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            night_light: None,
             net: Default::default(),
             battery: None,
             screens: vec![],
@@ -501,6 +650,17 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            start_folder: None,
+            start_drag: None,
+            start_anim: HashMap::new(),
+            folder_thumbs: HashMap::new(),
+            folder_edit_anim: Animated::new(0.0),
+            tray_pin_anim: HashMap::new(),
+            tray_bg_anim: HashMap::new(),
+            tray_drag: None,
+            start_import: None,
+            start_import_status: None,
+            start_import_undo: false,
         }
     }
     pub fn today(&self) -> Date {
@@ -519,6 +679,62 @@ impl State {
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
+    }
+    /// The order of pinned tray icons, including the live preview while dragging.
+    pub fn tray_pin_order(&self) -> &[String] {
+        match &self.tray_drag {
+            Some(drag) if drag.zone == TrayZone::Pinned => &drag.order,
+            _ => &self.cfg.bar.tray_pins,
+        }
+    }
+    /// The order of unpinned tray icons, including the live preview while dragging.
+    pub fn tray_bg_order(&self) -> &[String] {
+        match &self.tray_drag {
+            Some(drag) if drag.zone == TrayZone::Background => &drag.order,
+            _ => &self.cfg.bar.tray_order,
+        }
+    }
+    /// Index in `State::tray` of an available icon with this stable key.
+    pub fn tray_at(&self, key: &str) -> Option<usize> {
+        self.tray.iter().position(|t| t.available() && t.pin_key == key)
+    }
+    /// Available pinned icons in their saved order, as `(tray index, stable key)`.
+    pub fn tray_pinned(&self) -> Vec<(usize, String)> {
+        let mut out: Vec<(usize, String)> = Vec::new();
+        for key in self.tray_pin_order() {
+            if out.iter().any(|(_, k)| k == key) {
+                continue;
+            }
+            if let Some(i) = self.tray_at(key) {
+                out.push((i, key.clone()));
+            }
+        }
+        out
+    }
+    /// Available unpinned icons in their saved order, as `(tray index, stable key)`.
+    pub fn tray_background(&self) -> Vec<(usize, String)> {
+        let pins = &self.cfg.bar.tray_pins;
+        let mut out: Vec<(usize, String)> = Vec::new();
+        for key in self.tray_bg_order() {
+            if pins.contains(key) || out.iter().any(|(_, k)| k == key) {
+                continue;
+            }
+            if let Some(i) = self.tray_at(key) {
+                out.push((i, key.clone()));
+            }
+        }
+        // Defensive fallback for a key that arrived before its order was saved.
+        for (i, icon) in self.tray.iter().enumerate() {
+            let key = &icon.pin_key;
+            if icon.available() && !key.is_empty() && !pins.contains(key) && !out.iter().any(|(_, k)| k == key) {
+                out.push((i, key.clone()));
+            }
+        }
+        out
+    }
+    /// Every available tray icon (pinned and unpinned) for the pin-management view.
+    pub fn tray_all(&self) -> Vec<usize> {
+        self.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
     }
     /// Which of the listed clips to begin with: the one copied last. Those kept for good stand above
     /// it. In a search the best is always the first.
@@ -650,7 +866,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, russian: false, accent: None });
         st.main = 1;
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
             st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
@@ -673,7 +889,7 @@ mod tests {
     }
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, russian: false, accent: None });
         let d = Date::new(2026, 12, 24);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {

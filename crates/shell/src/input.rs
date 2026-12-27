@@ -38,6 +38,11 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    /// A Start pin or folder being reordered.
+    StartPin {
+        key: String,
+        slot: Slot,
+    },
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
@@ -131,12 +136,22 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
-                    (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
+                    (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG && !matches!(self.screens[n].surface(*slot).map(|s| &s.what), Some(What::Start)) => {
                         let place = *place;
                         self.hide_tip();
                         self.feel(n, Slot::Bar(Island::Apps), place, None);
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
+                    }
+                    (slot, Some(key)) if far > APP_DRAG && matches!(self.screens[n].surface(*slot).map(|s| &s.what), Some(What::Start)) => {
+                        let place = *place;
+                        let slot = *slot;
+                        self.hide_tip();
+                        self.feel(n, slot, place, None);
+                        self.grab = Grab::StartPin { key: key.clone(), slot };
+                        self.st.start_drag = Some(key);
+                        self.dirty |= topic::VIEW;
+                        self.drag_start_pin(n, x, y);
                     }
                     (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
                         let i = *i;
@@ -172,6 +187,7 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::StartPin { .. } => self.drag_start_pin(n, x, y),
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
@@ -475,6 +491,7 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::StartPin { .. } => self.drop_start_pin(),
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -503,6 +520,7 @@ impl App {
                     self.drop_app(n, &id);
                 }
             }
+            Grab::StartPin { .. } => self.drop_start_pin(),
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
@@ -587,6 +605,25 @@ impl App {
         let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
+        }
+    }
+    fn drag_start_pin(&mut self, n: usize, x: f32, y: f32) {
+        let Grab::StartPin { key, slot, .. } = &self.grab else { return };
+        let (key, slot) = (key.clone(), *slot);
+        let Some(s) = self.screens[n].surface(slot) else { return };
+        let (px, py) = (x - s.rect.x, y - s.rect.y);
+        let drags = s.page.body_drags();
+        let Some(from) = drags.iter().position(|(k, _)| *k == key) else { return };
+        let Some(to) = drags.iter().position(|(_, r)| r.inset(-4.0, -3.0).contains(px, py)) else { return };
+        if to != from {
+            let folder = self.st.start_folder.clone();
+            self.edit_start_pins(|v| smooth_core::start::reorder(v, folder.as_deref(), from, to));
+            self.dirty |= topic::VIEW;
+        }
+    }
+    fn drop_start_pin(&mut self) {
+        if self.st.start_drag.take().is_some() {
+            self.dirty |= topic::VIEW;
         }
     }
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
@@ -809,6 +846,22 @@ impl App {
                     Some(Field::WifiPassword) => {
                         self.set_field(None);
                         self.forget_password();
+                        self.dirty |= topic::VIEW;
+                    }
+                    Some(Field::FolderName) => {
+                        self.st.field = Some(Field::Search);
+                        self.dirty |= topic::EDIT | topic::VIEW;
+                    }
+                    _ if self.panel() == Some(&What::Start) && self.st.apps_index => {
+                        self.st.apps_index = false;
+                        self.dirty |= topic::VIEW;
+                    }
+                    _ if self.panel() == Some(&What::Start) && self.st.start_picking => {
+                        self.st.start_picking = false;
+                        self.dirty |= topic::VIEW;
+                    }
+                    _ if self.panel() == Some(&What::Start) && self.st.start_folder.is_some() => {
+                        self.st.start_folder = None;
                         self.dirty |= topic::VIEW;
                     }
                     _ => self.close(true),

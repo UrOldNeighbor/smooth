@@ -127,7 +127,8 @@ impl Body {
                 let top = (y * k).round();
                 l.visual.SetOffset(Vector3 { X: 0.0, Y: top, Z: 0.0 })?;
                 if self.limit() > 0.0 {
-                    soft_edges(cx.gfx, l, &self.scroller.cast()?, top, self.area.h * k, self.total * k, 26.0 * k)?;
+                    let bottom = if matches!(w, What::Start) && cx.st.start_folder.is_none() && cx.st.cfg.search.all_apps { 78.0 } else { 26.0 };
+                    soft_edges(cx.gfx, l, &self.scroller.cast()?, top, self.area.h * k, self.total * k, (26.0 * k, bottom * k))?;
                 }
                 kids.InsertAtBottom(&l.visual)?;
             }
@@ -640,6 +641,11 @@ impl Page {
             _ => r,
         })
     }
+    /// Draggable spots inside the scrolled body, in page coordinates.
+    pub fn body_drags(&self) -> Vec<(String, Rect)> {
+        let Some(b) = &self.body else { return vec![] };
+        b.out.spots.iter().filter_map(|s| Some((s.drag.clone()?, s.r.offset(b.area.x, b.area.y - b.scroll)))).collect()
+    }
     /// Whether something in the scrolled part can be seen.
     pub fn in_view(&self, r: Rect) -> bool {
         self.body.as_ref().is_none_or(|b| r.bottom() > b.area.y + 2.0 && r.y < b.area.bottom() - 2.0)
@@ -745,6 +751,14 @@ impl Page {
     pub fn reveal(&mut self, cx: &Cx, w: &What) -> Result<()> {
         match self.body.as_mut().and_then(|b| Some((b.out.ring?.0, b))) {
             Some((r, b)) => b.show(cx, w, r),
+            None => Ok(()),
+        }
+    }
+    /// Scroll the body to `y`.
+    pub fn scroll_to(&mut self, cx: &Cx, w: &What, y: f32) -> Result<()> {
+        let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
+        match self.body.as_mut() {
+            Some(b) => b.go(cx, w, y, spring),
             None => Ok(()),
         }
     }

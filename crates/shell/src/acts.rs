@@ -80,12 +80,92 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
+                self.edit_start_pins(|v| smooth_core::start::toggle_app(v, id, on));
+            }
+            Act::StartFolder(folder) => {
+                self.st.start_folder = folder;
+                self.st.start_picking = false;
+                self.set_field(Some(Field::Search));
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartNewFolder(app) => {
+                let default_name = tr("New folder").to_string();
+                let mut created = String::new();
+                self.edit_start_pins(|v| {
+                    created = smooth_core::start::add_folder(v, default_name.clone(), app);
+                });
+                self.st.start_folder = Some(created);
+                self.st.start_picking = false;
+                let mut tb = TextBox::new(&default_name);
+                tb.select_all();
+                self.st.drafts.insert(Field::FolderName, tb);
+                self.set_field(Some(Field::FolderName));
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::StartRenameFolder(fid) => {
+                let current = crate::views::start::pinned(&self.st)
+                    .into_iter()
+                    .find_map(|p| match p {
+                        smooth_core::start::StartPin::Folder(f) if f.id == fid => Some(f.name),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                self.st.start_folder = Some(fid);
+                self.st.start_picking = false;
+                let mut tb = TextBox::new(&current);
+                tb.select_all();
+                self.st.drafts.insert(Field::FolderName, tb);
+                self.set_field(Some(Field::FolderName));
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::StartFolderPick(fid) => {
+                if let Some(id) = fid {
+                    self.st.start_folder = Some(id);
+                    self.st.start_picking = true;
+                } else {
+                    self.st.start_picking ^= true;
                 }
-                self.set(|c| c.bar.start_pins = Some(v));
+                self.set_field(Some(Field::Search));
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartToggleInFolder(fid, app_id) => {
+                self.edit_start_pins(|v| smooth_core::start::toggle_in_folder(v, &fid, &app_id));
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartMoveToFolder(app_id, fid) => {
+                self.edit_start_pins(|v| smooth_core::start::move_to_folder(v, &app_id, fid.as_deref()));
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartUngroupFolder(fid) => {
+                self.edit_start_pins(|v| smooth_core::start::ungroup_folder(v, &fid));
+                if self.st.start_folder.as_deref() == Some(&fid) {
+                    self.st.start_folder = None;
+                    self.st.start_picking = false;
+                }
+                self.set_field(Some(Field::Search));
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartDeleteFolder(fid) => {
+                self.edit_start_pins(|v| smooth_core::start::delete_folder(v, &fid));
+                if self.st.start_folder.as_deref() == Some(&fid) {
+                    self.st.start_folder = None;
+                    self.st.start_picking = false;
+                }
+                self.set_field(Some(Field::Search));
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartRecentMore => {
+                self.st.recent_more ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartAppsIndex(on) => {
+                self.st.apps_index = on;
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartJump(ch) => {
+                self.st.apps_index = false;
+                self.st.start_scroll = Some(crate::views::start::letter_y(&self.st, ch));
+                self.dirty |= topic::VIEW;
             }
             Act::Uninstall(id) => {
                 self.expect();
@@ -608,7 +688,16 @@ impl App {
                 }
             }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::FolderName => self.set_field(Some(Field::Search)),
         }
+    }
+    pub(crate) fn edit_start_pins(&mut self, f: impl FnOnce(&mut Vec<smooth_core::start::StartPin>)) {
+        let mut v = crate::views::start::pinned(&self.st);
+        f(&mut v);
+        self.set(|c| {
+            c.search.sync_windows_pins = false;
+            c.bar.start_pins = Some(v);
+        });
     }
     /// Fields that hold a setting take effect when they are left.
     pub fn commit_field(&mut self) {
@@ -621,6 +710,13 @@ impl App {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::FolderName => {
+                if let Some(fid) = self.st.start_folder.clone() {
+                    if !t.is_empty() {
+                        self.edit_start_pins(|v| smooth_core::start::rename_folder(v, &fid, t));
+                    }
+                }
             }
             _ => {}
         }

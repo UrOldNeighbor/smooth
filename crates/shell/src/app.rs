@@ -63,6 +63,7 @@ pub enum Tick {
     Hop,
     Switcher,
     Apps,
+    StartPins,
     Files,
     Towns,
     Rescan,
@@ -347,6 +348,7 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        os::start_menu::watch(a.link.post(|()| Msg::StartPinsChanged));
         a.refresh_apps();
         a.wallpaper();
         a.power();
@@ -467,6 +469,14 @@ impl App {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
                     let what = s.what.clone();
                     s.page.reveal(cx, &what)
+                });
+            }
+        }
+        if let Some(y) = self.st.start_scroll.take() {
+            if let Some((n, slot)) = self.front() {
+                let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+                    let what = s.what.clone();
+                    s.page.scroll_to(cx, &what, y)
                 });
             }
         }
@@ -632,6 +642,7 @@ impl App {
                     self.after(Tick::Apps, ms);
                 }
             }
+            Tick::StartPins => jobs::start_pins(&self.link),
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
@@ -1052,11 +1063,15 @@ impl App {
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
-                let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
+                let start = st.cfg.bar.start_pins.clone().filter(|v| smooth_core::start::contains_app(v, &id));
                 let bar = Some(st.pins().to_vec()).filter(|v| v.contains(&id));
                 if start.is_some() || bar.is_some() {
-                    let without = |v: Vec<String>| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>();
-                    let (start, bar) = (start.map(without), bar.map(without));
+                    let without_bar = |v: Vec<String>| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>();
+                    let without_start = |mut v: Vec<smooth_core::start::StartPin>| {
+                        smooth_core::start::remove_app(&mut v, &id);
+                        v
+                    };
+                    let (start, bar) = (start.map(without_start), bar.map(without_bar));
                     self.set(|c| {
                         c.bar.start_pins = start.or(c.bar.start_pins.take());
                         c.bar.pins = bar.or(c.bar.pins.take());
@@ -1074,6 +1089,14 @@ impl App {
                 st.shortcuts = v;
                 self.mend_pins();
                 self.windows();
+            }
+            Msg::StartPins(v) => {
+                st.windows_start_pins = v;
+                self.mend_pins();
+                self.dirty |= topic::APPS | topic::SEARCH | topic::VIEW;
+            }
+            Msg::StartPinsChanged => {
+                self.after(Tick::StartPins, 250);
             }
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);
@@ -1383,8 +1406,10 @@ impl App {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
-        let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
+        let mend_start = |v: &[smooth_core::start::StartPin]| smooth_core::start::mend(v, &st.shortcuts, &apps);
+        let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend_start));
         st.taskbar_pins = mend(&st.taskbar_pins);
+        st.windows_start_pins = st.windows_start_pins.as_deref().map(mend_start);
         self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
     }
 
@@ -1697,9 +1722,16 @@ impl App {
         match w {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
+                self.st.start_folder = None;
+                self.st.start_picking = false;
+                self.st.recent_more = false;
+                self.st.start_drag = None;
+                self.st.apps_index = false;
+                self.st.start_scroll = None;
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
+                jobs::start_pins(&self.link);
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
                 }
@@ -2173,7 +2205,10 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();
         }
-        if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
+        if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins || was.search.sync_windows_pins != now.search.sync_windows_pins {
+            if !was.search.sync_windows_pins && now.search.sync_windows_pins {
+                jobs::start_pins(&self.link);
+            }
             crate::search::pins_changed(&mut self.st);
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {

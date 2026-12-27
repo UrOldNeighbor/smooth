@@ -48,6 +48,10 @@ pub enum Msg {
     AppsChanged,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
+    /// What is pinned to the Windows Start Menu, including folders.
+    StartPins(Option<Vec<smooth_core::start::StartPin>>),
+    /// Windows Start Menu layout file changed.
+    StartPinsChanged,
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
@@ -232,6 +236,7 @@ pub fn apps(link: &Link) {
     thread("apps", move || {
         // Quick to read, so the bar does not wait for the list of apps to have its pins.
         link.send(Msg::Pins(os::apps::taskbar_pins()));
+        link.send(Msg::StartPins(os::start_menu::pins()));
         let mut v = os::apps::installed();
         for g in os::apps::steam() {
             // Keep the Start shortcut and let the manifest supply the game folder.
@@ -250,6 +255,13 @@ pub fn apps(link: &Link) {
         }
     });
 }
+pub fn start_pins(link: &Link) {
+    let link = link.clone();
+    thread("start-pins", move || {
+        link.send(Msg::StartPins(os::start_menu::pins()));
+    });
+}
+
 /// Remove an app, and tell when it is gone. An uninstaller asks questions and starts others to do the
 /// work, so what counts is the list of Windows. After ten minutes nobody waits any more.
 pub fn uninstall(link: &Link, a: os::apps::App) {
@@ -287,7 +299,7 @@ pub fn describe(link: &Link, exe: String) {
 }
 pub fn recent(link: &Link) {
     let link = link.clone();
-    thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
+    thread("recent", move || link.send(Msg::Recent(os::apps::recent(12))));
 }
 pub fn wallpapers(link: &Link) {
     let link = link.clone();

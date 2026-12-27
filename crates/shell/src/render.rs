@@ -99,6 +99,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "start-folder" => {
+            st.start_folder = Some("tools".into());
+            What::Start
+        }
+        "start-pick" => {
+            st.start_folder = Some("tools".into());
+            st.start_picking = true;
+            What::Start
+        }
+        "start-az" => {
+            st.apps_index = true;
+            What::Start
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
@@ -534,6 +547,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
     st.taskbar_pins = ids[..5].to_vec();
+    st.windows_start_pins = Some(vec![
+        smooth_core::start::StartPin::App(ids[0].clone()),
+        smooth_core::start::StartPin::Folder(smooth_core::start::StartFolder { id: "tools".into(), name: "Tools".into(), items: ids[1..5].to_vec() }),
+        smooth_core::start::StartPin::App(ids[5].clone()),
+        smooth_core::start::StartPin::App(ids[6].clone()),
+    ]);
     st.tasks = ids
         .iter()
         .enumerate()

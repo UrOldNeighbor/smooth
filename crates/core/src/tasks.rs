@@ -130,6 +130,23 @@ pub struct Shortcut {
     pub file: String,
 }
 
+/// Resolve a single pin id against shortcuts and installed apps.
+pub fn mend_id(p: &str, shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> String {
+    if let Some(exact) = apps.iter().find(|a| a.0.eq_ignore_ascii_case(p)) {
+        return exact.0.to_string();
+    }
+    let shortcut = shortcuts.iter().find(|s| s.id == p);
+    let exe = if p.contains(":\\") { p } else { shortcut.map_or("", |s| &s.program) };
+    let app = match_app("", exe, apps);
+    match app {
+        Some(i) => apps[i].0,
+        None if apps.is_empty() => p,
+        None if exe.is_empty() => shortcut.map_or(p, |s| &s.file),
+        None => exe,
+    }
+    .to_string()
+}
+
 /// The pins, with those that cannot be started exchanged for the app they stand for. That is a helper pinned
 /// from its window, or a name that only the shortcut on the taskbar uses. If the program is in no list of apps, it
 /// goes by its path, and if there is more to it than the program, by the shortcut. A pin that nobody recognises
@@ -137,17 +154,7 @@ pub struct Shortcut {
 pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for p in pins {
-        let known = apps.iter().any(|a| a.0 == p);
-        let shortcut = shortcuts.iter().find(|s| s.id == *p);
-        let exe = if p.contains(":\\") { p } else { shortcut.map_or("", |s| &s.program) };
-        let app = if known { None } else { match_app("", exe, apps) };
-        let id = match app {
-            Some(i) => apps[i].0,
-            None if known || apps.is_empty() => p,
-            None if exe.is_empty() => shortcut.map_or(p, |s| &s.file),
-            None => exe,
-        };
-        let id = id.to_string();
+        let id = mend_id(p, shortcuts, apps);
         if !out.contains(&id) {
             out.push(id);
         }

@@ -72,9 +72,40 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            v.push(i(g::FOLDER, tr("Move to folder…"), Act::Open(What::Menu(Menu::StartAppFolder(id.clone())))));
+            if crate::views::start::containing_folder(st, id).is_some() {
+                v.push(i(g::BACK, tr("Remove from folder"), Act::StartMoveToFolder(id.clone(), None)));
+            }
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
+            }
+            v
+        }
+        Menu::StartFolder(fid) => vec![
+            i(g::FOLDER, tr("Open"), Act::StartFolder(Some(fid.clone()))),
+            i(g::EDIT, tr("Rename"), Act::StartRenameFolder(fid.clone())),
+            i(g::ADD, tr("Add apps"), Act::StartFolderPick(Some(fid.clone()))),
+            None,
+            i(g::APPS, tr("Ungroup"), Act::StartUngroupFolder(fid.clone())),
+            bad(g::DELETE, tr("Remove"), Act::StartDeleteFolder(fid.clone())),
+        ],
+        Menu::StartAppFolder(app_id) => {
+            let current = crate::views::start::containing_folder(st, app_id);
+            let mut v = vec![i(g::ADD, tr("New folder"), Act::StartNewFolder(Some(app_id.clone())))];
+            let folders: Vec<_> = crate::views::start::pinned(st)
+                .into_iter()
+                .filter_map(|p| match p {
+                    smooth_core::start::StartPin::Folder(f) => Some(f),
+                    _ => None,
+                })
+                .collect();
+            if !folders.is_empty() {
+                v.push(None);
+                for f in folders {
+                    let here = current.as_deref() == Some(f.id.as_str());
+                    v.push(i(if here { g::CHECK } else { g::FOLDER }, &f.name, Act::StartMoveToFolder(app_id.clone(), Some(f.id))));
+                }
             }
             v
         }

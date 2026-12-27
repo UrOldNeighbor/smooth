@@ -203,7 +203,7 @@ pub struct Bar {
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
-    pub start_pins: Option<Vec<String>>,
+    pub start_pins: Option<Vec<crate::start::StartPin>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
@@ -252,6 +252,8 @@ pub struct SearchCfg {
     pub engine: Engine,
     pub files: bool,
     pub recent: bool,
+    /// Mirror Windows Start Menu pins and folders until changed in Smooth.
+    pub sync_windows_pins: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
 }
@@ -371,7 +373,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, sync_windows_pins: true, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -480,6 +482,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn start_pins_keep_folders_and_stay_backwards_compatible() {
+        use crate::start::{StartFolder, StartPin};
+        let legacy = Config::parse("[bar]\nstart_pins = [\"a\", \"b\"]\n");
+        assert_eq!(legacy.bar.start_pins, Some(vec![StartPin::App("a".into()), StartPin::App("b".into())]));
+
+        let mut c = Config::default();
+        c.bar.start_pins = Some(vec![StartPin::App("a".into()), StartPin::Folder(StartFolder { id: "f1".into(), name: "Work".into(), items: vec!["b".into(), "c".into()] })]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

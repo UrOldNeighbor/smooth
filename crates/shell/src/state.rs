@@ -61,6 +61,8 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    StartFolder(String),
+    StartAppFolder(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -102,6 +104,7 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    FolderName,
     Todo,
     Agenda,
     Timer,
@@ -163,6 +166,17 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    StartFolder(Option<String>),
+    StartNewFolder(Option<String>),
+    StartRenameFolder(String),
+    StartFolderPick(Option<String>),
+    StartToggleInFolder(String, String),
+    StartMoveToFolder(String, Option<String>),
+    StartUngroupFolder(String),
+    StartDeleteFolder(String),
+    StartRecentMore,
+    StartAppsIndex(bool),
+    StartJump(char),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -365,6 +379,20 @@ pub struct State {
     pub tasks: Vec<Task>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
+    /// Pinned apps and folders from the Windows Start Menu.
+    pub windows_start_pins: Option<Vec<smooth_core::start::StartPin>>,
+    /// Currently open folder id in Smooth's Start menu.
+    pub start_folder: Option<String>,
+    /// Adding/removing apps inside the open Start folder.
+    pub start_picking: bool,
+    /// Show more recent files in Start.
+    pub recent_more: bool,
+    /// Drag key of the Start pin currently being reordered.
+    pub start_drag: Option<String>,
+    /// Showing the A-Z jump grid for All apps.
+    pub apps_index: bool,
+    /// Pending scroll offset inside Start's body after closing the A-Z grid.
+    pub start_scroll: Option<f32>,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
@@ -457,6 +485,13 @@ impl State {
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
+            windows_start_pins: None,
+            start_folder: None,
+            start_picking: false,
+            recent_more: false,
+            start_drag: None,
+            apps_index: false,
+            start_scroll: None,
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
@@ -564,7 +599,7 @@ impl State {
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
-        self.apps.iter().find(|a| a.id == id)
+        self.apps.iter().find(|a| a.id == id).or_else(|| self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(id)))
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)

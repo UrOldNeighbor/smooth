@@ -147,7 +147,7 @@ pub enum Drawn {
         merge_hover: bool,
         ghosted: bool,
     },
-    /// Pinned Start 2x2 folder tile (92x92 DIP) drawn as a compositor sprite.
+    /// Pinned Start folder tile (92x92 DIP) drawn as a compositor sprite.
     StartFolder {
         icons: Vec<(Option<Rc<Bitmap>>, String)>,
         name: String,
@@ -469,19 +469,15 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
                 p.stroke(box_r, 12.0, 1.0, Color::BLACK.alpha(0.16));
             }
             let inner = box_r.inset(5.0, 5.0);
-            let gap = 4.0;
-            let cell = (inner.w - gap) / 2.0; // Exact 16.0 DIP
-            for (i, (bmp, label)) in icons.iter().take(4).enumerate() {
-                let col = (i % 2) as f32;
-                let row = (i / 2) as f32;
-                let mr = rect(inner.x + col * (cell + gap), inner.y + row * (cell + gap), cell, cell);
+            for (i, (bmp, label)) in icons.iter().enumerate() {
+                let mr = preview_cell(inner, icons.len(), i);
                 match bmp {
                     Some(b) => p.image_fit(b, mr, 1.0),
                     None => {
                         let bg = if c.dark { c.raised } else { Color::BLACK.alpha(0.10) };
                         p.fill(mr, 4.0, bg);
                         let ch: String = label.chars().next().unwrap_or('?').to_uppercase().collect();
-                        p.text(&ch, mr, Ui::style(10.5, 700, c.text, Align::Center));
+                        p.text(&ch, mr, Ui::style(if icons.len() > 4 { 8.0 } else { 10.5 }, 700, c.text, Align::Center));
                     }
                 }
             }
@@ -501,4 +497,21 @@ pub fn bytes(n: u64) -> String {
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
     format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+}
+
+fn preview_cell(inner: Rect, count: usize, i: usize) -> Rect {
+    let (cols, gap) = if count > 4 { (3, 1.5) } else { (2, 4.0) };
+    let cell = (inner.w + gap) / cols as f32 - gap;
+    rect(inner.x + (i % cols) as f32 * (cell + gap), inner.y + (i / cols) as f32 * (cell + gap), cell, cell)
+}
+
+#[test]
+fn preview_cells_fit_the_folder() {
+    let inner = rect(5.0, 5.0, 36.0, 36.0);
+    for count in 1..=9 {
+        for i in 0..count {
+            let r = preview_cell(inner, count, i);
+            assert!(r.x >= inner.x && r.y >= inner.y && r.right() <= inner.right() && r.bottom() <= inner.bottom());
+        }
+    }
 }

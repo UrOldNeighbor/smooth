@@ -108,10 +108,8 @@ fn app_drawn(st: &State, id: &str, merge_hover: bool, ghosted: bool) -> Drawn {
 }
 
 fn folder_drawn(st: &State, f: &StartFolder, merge_hover: bool, ghosted: bool) -> Drawn {
-    let icons = f
-        .apps
+    let icons = sf::preview_apps(&f.apps)
         .iter()
-        .take(4)
         .map(|id| {
             let key = st.cfg.bar.icons.get(id).map_or(id.as_str(), |s| s.as_str());
             (st.icon(key), st.app_name(id))
@@ -212,7 +210,7 @@ fn all_apps_tile(ui: &mut Ui, r: Rect, id: &str) {
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
 }
 
-/// Compositor-backed sprite tile for Pinned root items (apps and 2x2 folders).
+/// Compositor-backed sprite tile for Pinned root items (apps and folder previews).
 fn pinned_tile(ui: &mut Ui, r: Rect, token: &str, folders: &[StartFolder]) {
     let st = ui.st;
     let q = r.inset(4.0, 3.0);

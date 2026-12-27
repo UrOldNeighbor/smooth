@@ -488,3 +488,17 @@ mod tests {
         assert_eq!(hit_test_grid(&tokens, 6, (92.0, 92.0), (92.0 + 78.0, 46.0), Some("a"), true, None), GridHit::Reorder(1));
     }
 }
+
+/// Keep the newest entries visible in a closed folder, in their original order.
+pub fn preview_apps(apps: &[String]) -> &[String] {
+    &apps[apps.len().saturating_sub(9)..]
+}
+
+#[test]
+fn preview_keeps_the_tail_in_order() {
+    let ids: Vec<_> = (0..12).map(|i| i.to_string()).collect();
+    for n in 0..=9 {
+        assert_eq!(preview_apps(&ids[..n]), &ids[..n]);
+    }
+    assert_eq!(preview_apps(&ids), &ids[3..]);
+}

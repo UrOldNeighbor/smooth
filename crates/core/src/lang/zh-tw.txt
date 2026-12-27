@@ -554,3 +554,4 @@ km/h = km/h
 10 s = 10 秒
 20 s = 20 秒
 Auto = 自動
+Show pinned tray icons beside network status = 在網路旁顯示釘選的系統匣圖示

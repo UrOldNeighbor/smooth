@@ -131,6 +131,12 @@ mod tests {
         st.tray.push(icon);
         let shown = islands(&st, &sh, &mut ctx, None);
         assert!(shown.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
+        let status = bar::size(&st, &sh, ctx, Island::Status).0;
+        st.cfg.bar.tray_in_status = true;
+        assert!(!islands(&st, &sh, &mut ctx, None).iter().any(|(i, _)| *i == Island::Tray));
+        assert_eq!(bar::size(&st, &sh, ctx, Island::Status).0, status + 42.0);
+        st.cfg.bar.tray_in_status = false;
+        assert_eq!(islands(&st, &sh, &mut ctx, None), shown);
         st.tray[0].hidden = true;
         assert_eq!(islands(&st, &sh, &mut ctx, None), original);
         st.tray[0].hidden = false;

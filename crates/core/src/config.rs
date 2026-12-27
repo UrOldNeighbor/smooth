@@ -206,6 +206,7 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    pub tray_in_status: bool,
 }
 
 impl Bar {
@@ -356,6 +357,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            tray_in_status: false,
         }
     }
 }
@@ -450,6 +452,8 @@ impl Config {
         }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        let mut keys = std::collections::HashSet::new();
+        self.bar.tray_pins.retain(|k| !k.is_empty() && keys.insert(k.clone()));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -501,6 +505,15 @@ mod tests {
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn status_pins_are_optional_and_unique() {
+        let c = Config::parse("[bar]\ntray_pins = ['a','b','a','']");
+        assert!(!c.bar.tray_in_status);
+        assert_eq!(c.bar.tray_pins, ["a", "b"]);
+        let c = Config::parse("[bar]\ntray_in_status = true");
+        assert!(Config::parse(&toml::to_string(&c).unwrap()).bar.tray_in_status);
     }
 
     #[test]

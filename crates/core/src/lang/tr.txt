@@ -554,3 +554,4 @@ km/h = km/h
 10 s = 10 sn
 20 s = 20 sn
 Auto = Otomatik
+Show pinned tray icons beside network status = Sabit simgeler ağın yanında

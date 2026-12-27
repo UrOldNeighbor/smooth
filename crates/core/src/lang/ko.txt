@@ -553,3 +553,4 @@ km/h = km/h
 10 s = 10초
 20 s = 20초
 Auto = 자동
+Show pinned tray icons beside network status = 네트워크 옆에 고정 아이콘 표시

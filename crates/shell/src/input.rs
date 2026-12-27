@@ -41,6 +41,8 @@ pub enum Grab {
     /// A tray icon being dragged. `State::tray_drag` has the details.
     Tray,
     Island(Island),
+    /// Pressed on an empty part of the tray, at this point.
+    Gap(f32, f32),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -183,6 +185,13 @@ impl App {
                 self.drag_island(n, i, x);
             }
             Grab::Tray => self.drag_tray(),
+            Grab::Gap(px, py) => {
+                if (x - px).hypot(y - py) > ISLAND_DRAG && self.shown.panel.is_none() {
+                    self.hide_tip();
+                    self.grab = Grab::Island(Island::Tray);
+                    self.drag_island(n, Island::Tray, x);
+                }
+            }
             Grab::Window => {}
         }
     }
@@ -233,7 +242,7 @@ impl App {
     pub fn check_tray_drag(&mut self) {
         let Some(d) = self.st.tray_drag.as_ref().filter(|_| matches!(self.grab, Grab::Tray)) else { return };
         let alive = self.st.tray.iter().any(|t| t.available() && t.pin_key == d.key);
-        let open = d.from_bar || matches!(self.panel(), Some(What::Quick(Quick::Main)));
+        let open = d.from_bar || self.shown.panel.is_some();
         if !alive || !open || self.shown.menu.is_some() {
             win::capture(None);
             self.let_go();
@@ -420,6 +429,10 @@ impl App {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
+                if button == Button::Left && slot == Slot::Bar(Island::Tray) && self.is_island(n, slot) {
+                    win::capture(Some(h));
+                    self.grab = Grab::Gap(x, y);
+                }
             }
             return;
         };
@@ -453,7 +466,10 @@ impl App {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                // Next to its icons, the tray itself is dragged. Below them is the edge of the screen, which counts as the icon.
+                let icon = r.center(24.0, 24.0);
+                let beside = slot == Slot::Bar(Island::Tray) && r.contains(x, y) && !icon.contains(x, y);
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone().filter(|_| !beside), take: spot.take }
             }
         };
     }
@@ -573,7 +589,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Text(..) => {}
+            Grab::Text(..) | Grab::Gap(..) => {}
         }
     }
 

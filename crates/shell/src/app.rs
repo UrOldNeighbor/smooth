@@ -1726,6 +1726,7 @@ impl App {
                 self.st.start_picking = false;
                 self.st.recent_more = false;
                 self.st.start_drag = None;
+                self.st.start_drop_folder = None;
                 self.st.apps_index = false;
                 self.st.start_scroll = None;
                 (self.st.results, self.st.selected) = (vec![], 0);

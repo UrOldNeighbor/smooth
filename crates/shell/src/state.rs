@@ -389,6 +389,8 @@ pub struct State {
     pub recent_more: bool,
     /// Drag key of the Start pin currently being reordered.
     pub start_drag: Option<String>,
+    /// Folder id currently targeted by a dragged Start app.
+    pub start_drop_folder: Option<String>,
     /// Showing the A-Z jump grid for All apps.
     pub apps_index: bool,
     /// Pending scroll offset inside Start's body after closing the A-Z grid.
@@ -490,6 +492,7 @@ impl State {
             start_picking: false,
             recent_more: false,
             start_drag: None,
+            start_drop_folder: None,
             apps_index: false,
             start_scroll: None,
             shortcuts: vec![],

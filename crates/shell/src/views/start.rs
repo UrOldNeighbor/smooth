@@ -241,7 +241,11 @@ fn pick_tile(ui: &mut Ui, r: Rect, folder_id: &str, id: &str, picked: bool) {
 fn folder_tile(ui: &mut Ui, r: Rect, f: &StartFolder) {
     let q = r.inset(4.0, 3.0);
     let drag = Some(format!("f:{}", f.id));
-    if ui.st.start_drag.as_deref() == drag.as_deref() {
+    let dropping = ui.st.start_drop_folder.as_deref() == Some(f.id.as_str());
+    if dropping {
+        ui.p.fill(q, 16.0, ui.c.accent.alpha(0.24));
+        ui.p.stroke(q, 16.0, 2.0, ui.c.accent);
+    } else if ui.st.start_drag.as_deref() == drag.as_deref() {
         ui.p.fill(q, 16.0, ui.c.accent.alpha(0.18));
         ui.p.stroke(q, 16.0, 1.5, ui.c.accent.alpha(0.8));
     }
@@ -249,8 +253,8 @@ fn folder_tile(ui: &mut Ui, r: Rect, f: &StartFolder) {
     s.alt = Act::Open(What::Menu(Menu::StartFolder(f.id.clone())));
     s.drag = drag;
     let box_r = rect(q.cx() - 22.0, q.y + 10.0, 44.0, 44.0);
-    ui.p.fill(box_r, 11.0, ui.c.track);
-    ui.p.stroke(box_r, 11.0, 1.0, ui.c.line);
+    ui.p.fill(box_r, 11.0, if dropping { ui.c.accent.alpha(0.28) } else { ui.c.track });
+    ui.p.stroke(box_r, 11.0, 1.0, if dropping { ui.c.accent } else { ui.c.line });
     let inner = box_r.inset(5.0, 5.0);
     let step = 19.0;
     for (i, id) in f.items.iter().take(4).enumerate() {

@@ -614,15 +614,47 @@ impl App {
         let (px, py) = (x - s.rect.x, y - s.rect.y);
         let drags = s.page.body_drags();
         let Some(from) = drags.iter().position(|(k, _)| *k == key) else { return };
-        let Some(to) = drags.iter().position(|(_, r)| r.inset(-4.0, -3.0).contains(px, py)) else { return };
-        if to != from {
-            let folder = self.st.start_folder.clone();
-            self.edit_start_pins(|v| smooth_core::start::reorder(v, folder.as_deref(), from, to));
+
+        let mut next_drop = None;
+        if self.st.start_folder.is_none() && key.starts_with("a:") {
+            if let Some((dk, _)) = drags.iter().find(|(k, r)| k.starts_with("f:") && r.inset(12.0, 8.0).contains(px, py)) {
+                next_drop = dk.strip_prefix("f:").map(str::to_string);
+            }
+        }
+        if next_drop != self.st.start_drop_folder {
+            self.st.start_drop_folder = next_drop;
             self.dirty |= topic::VIEW;
         }
+        if self.st.start_drop_folder.is_some() {
+            return;
+        }
+
+        let Some(to) = drags.iter().position(|(_, r)| r.inset(-4.0, -3.0).contains(px, py)) else { return };
+        if to == from {
+            return;
+        }
+        // Moving an app onto a folder's near edge waits for either its drop zone or crossing past it.
+        if self.st.start_folder.is_none() && key.starts_with("a:") && drags[to].0.starts_with("f:") {
+            let r = drags[to].1;
+            let past = if from < to { px >= r.right() - 12.0 } else { px <= r.x + 12.0 };
+            if !past {
+                return;
+            }
+        }
+        let folder = self.st.start_folder.clone();
+        self.edit_start_pins(|v| smooth_core::start::reorder(v, folder.as_deref(), from, to));
+        self.dirty |= topic::VIEW;
     }
     fn drop_start_pin(&mut self) {
-        if self.st.start_drag.take().is_some() {
+        let drop_folder = self.st.start_drop_folder.take();
+        let drag_key = self.st.start_drag.take();
+        if let (Some(fid), Some(key)) = (drop_folder, drag_key.as_deref()) {
+            if let Some(app_id) = key.strip_prefix("a:") {
+                let app_id = app_id.to_string();
+                self.edit_start_pins(|v| smooth_core::start::move_to_folder(v, &app_id, Some(&fid)));
+            }
+        }
+        if drag_key.is_some() {
             self.dirty |= topic::VIEW;
         }
     }

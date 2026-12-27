@@ -243,7 +243,10 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
         let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
         let p = image::from_hbitmap(b);
         let _ = DeleteObject(b.into());
-        p.map(image::trim)
+        p.map(|mut pixels| {
+            image::normalize_shell(&mut pixels);
+            image::trim(pixels)
+        })
     }
 }
 /// Is there an icon in this program? Some only give one to their windows.

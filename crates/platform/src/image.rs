@@ -167,6 +167,17 @@ pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
         (n != 0).then_some(Pixels { w: w as u32, h: h as u32, bgra })
     }
 }
+/// Repair only invalid premultiplied components from shell icon bitmaps.
+/// Preserve valid pixels, including translucent edges already weighted by alpha.
+pub(crate) fn normalize_shell(p: &mut Pixels) {
+    for q in p.bgra.as_chunks_mut::<4>().0 {
+        let a = q[3];
+        for c in &mut q[..3] {
+            *c = (*c).min(a);
+        }
+    }
+}
+
 fn premultiply(p: &mut Pixels) {
     for q in p.bgra.as_chunks_mut::<4>().0 {
         let a = q[3] as u32;
@@ -244,6 +255,14 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    #[test]
+    fn shell_edges_are_normalized_once() {
+        let mut p = Pixels { w: 4, h: 1, bgra: vec![255, 255, 255, 0, 200, 100, 50, 128, 100, 50, 25, 128, 255, 255, 255, 255] };
+        for _ in 0..2 {
+            normalize_shell(&mut p);
+            assert_eq!(p.bgra, [0, 0, 0, 0, 128, 100, 50, 128, 100, 50, 25, 128, 255, 255, 255, 255]);
+        }
     }
     #[test]
     fn blur_keeps_brightness() {

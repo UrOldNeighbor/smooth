@@ -485,10 +485,11 @@ impl Page {
         Ok(())
     }
 
-    /// Keeps the shared layer of inactive pinned tiles up to date. While a folder is open
-    /// the strips leave the top-level tiles out (they only register their places), and
-    /// this layer sits behind them: painted once, dimmed and blurred by one compositor
-    /// effect. With no folder open the layer is hidden and the strips paint every tile.
+    /// Keeps the shared layer of inactive content up to date. While a folder is open
+    /// the strips leave the top-level tiles and the sections below them out (they only
+    /// register places), and this layer sits behind them: painted once, dimmed and blurred
+    /// by one compositor effect. With no folder open the layer is hidden and the strips
+    /// paint everything.
     fn paint_start_inactive(&mut self, cx: &Cx, w: &What) -> Result<()> {
         let active = matches!(w, What::Start) && cx.st.start_folder.is_some() && cx.st.draft(Field::Search).trim().is_empty();
         if !active {
@@ -499,7 +500,7 @@ impl Page {
         }
         let Some(scroller) = self.body.as_ref().map(|b| b.scroller.clone()) else { return Ok(()) };
         let snap = views::start::snapshot(cx.st, views::start::BODY_WIDTH, cx.st.start_folder.as_deref());
-        if snap.top.is_empty() {
+        if snap.top.is_empty() && snap.tail_h <= 0.01 {
             if let Some(inv) = &self.start_inactive {
                 let _ = inv.layer.visual.SetIsVisible(false);
             }
@@ -507,11 +508,11 @@ impl Page {
         }
         let k = cx.scale;
         let sigma = views::start::OTHER_TILES_BLUR * k;
-        let height = snap.pins_height.max(1.0);
+        let height = (snap.pins_height + snap.tail_h).max(1.0);
         let dims = (((views::start::BODY_WIDTH * k).ceil().max(1.0)) as i32, ((height * k).ceil().max(1.0)) as i32);
         if self.start_inactive.is_none() {
             let layer = cx.gfx.layer()?;
-            views::start::paint_inactive_tiles(&layer, cx, &snap.top, height);
+            views::start::paint_inactive_tiles(&layer, cx, &snap.top, snap.pins_height, snap.tail_h);
             let effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, layer.brush(), sigma)?;
             layer.visual.SetBrush(&effect)?;
             layer.visual.SetOpacity(1.0 - views::start::OTHER_TILES_DIM)?;
@@ -520,7 +521,7 @@ impl Page {
             self.start_inactive = Some(InactiveTiles { layer, effect, dims });
         } else {
             let inv = self.start_inactive.as_mut().unwrap();
-            views::start::paint_inactive_tiles(&inv.layer, cx, &snap.top, height);
+            views::start::paint_inactive_tiles(&inv.layer, cx, &snap.top, snap.pins_height, snap.tail_h);
             if inv.dims != dims {
                 let effect = smooth_compose::effect::blur_brush(&cx.gfx.compositor, inv.layer.brush(), sigma)?;
                 inv.layer.visual.SetBrush(&effect)?;

@@ -1002,14 +1002,13 @@ pub(crate) const OTHER_TILES_DIM: f32 = 0.30;
 /// Blur radius of the other pinned tiles, in interface units.
 pub(crate) const OTHER_TILES_BLUR: f32 = 2.5;
 
-/// Paints every top-level tile at full brightness into one shared layer. While a folder is
-/// open this layer is shown through a single blur effect at `OTHER_TILES_DIM`.
-pub(crate) fn paint_inactive_tiles(layer: &Layer, cx: &Cx, top: &[Tile], height: f32) {
-    if top.is_empty() {
-        return;
-    }
+/// Paints every top-level tile and the sections below the grid at full brightness into
+/// one shared layer. While a folder is open this layer is shown through a single blur
+/// effect at `OTHER_TILES_DIM`.
+pub(crate) fn paint_inactive_tiles(layer: &Layer, cx: &Cx, top: &[Tile], pins_height: f32, tail_h: f32) {
     let width = BODY_WIDTH;
-    let _ = layer.paint(width, height.max(1.0), cx.scale, |p| {
+    let height = (pins_height + tail_h).max(1.0);
+    let _ = layer.paint(width, height, cx.scale, |p| {
         let mut ui = Ui::new(p, cx.st, cx.ctx);
         for tile in top {
             if !tile.shown || tile.key.is_empty() {
@@ -1018,6 +1017,9 @@ pub(crate) fn paint_inactive_tiles(layer: &Layer, cx: &Cx, top: &[Tile], height:
             let r = placed(cx.st, &tile.key, tile.rect);
             let a = placed_alpha(cx.st, &tile.key).clamp(0.0, 1.0);
             paint_tile(&mut ui, tile, r, None, a);
+        }
+        if tail_h > 0.01 {
+            draw_tail(&mut ui, rect(0.0, pins_height, width, tail_h));
         }
     });
 }
@@ -1029,10 +1031,10 @@ pub fn body(ui: &mut Ui) {
     let layout = build_layout(st, width, true);
     let target = st.start_drag.as_ref().map(|d| &d.target);
     let all = items(st);
-    // Other pinned tiles fade to 70% and blur softly while a folder is open; the panel,
-    // the chrome and the rest of the list keep their full brightness and stay sharp.
-    // They live in one shared layer behind the strips and take no input spots: while a
-    // folder is open, the page's guard closes the folder on a click outside its card.
+    // Other pinned tiles and the sections below them fade to 70% and blur softly while a
+    // folder is open; only the panel and the chrome keep their full brightness and stay
+    // sharp. They live in one shared layer behind the strips and take no input spots:
+    // while a folder is open, the page's guard closes the folder on a click outside its card.
     let open = st.start_folder.is_some();
 
     draw_pinned_heading(ui, width, layout.empty);
@@ -1045,7 +1047,9 @@ pub fn body(ui: &mut Ui) {
     draw_panel_layer(ui, &layout, st.field == Some(Field::FolderName));
 
     let tail_y = layout.pins_height;
-    draw_tail(ui, rect(area.x, area.y + tail_y, area.w, (area.h - tail_y).max(0.0)));
+    if !open {
+        draw_tail(ui, rect(area.x, area.y + tail_y, area.w, (area.h - tail_y).max(0.0)));
+    }
     floating(ui, &all, width);
 }
 // Drop placement.

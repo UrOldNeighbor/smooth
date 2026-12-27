@@ -63,7 +63,9 @@ pub(crate) struct MotionState {
     content: Option<ContentAnim>,
     fading: Vec<ContentAnim>,
     tail_y: Animated,
-    /// Blur radius of the inactive pinned tiles (0 when no folder is open).
+    /// Opacity of the pinned tiles and the sections below them (0.70 while a folder is open).
+    tail_opacity: Animated,
+    /// Blur radius of the inactive pinned tiles and tail sections (0 when no folder is open).
     blur: Animated,
 }
 
@@ -141,7 +143,8 @@ fn seed_state(old: &FrameSnapshot, old_folder: Option<&str>) -> MotionState {
     });
     let content = old.panel.as_ref().map(|p| ContentAnim { folder: p.folder.clone(), panel: p.clone(), opacity: Animated::new(1.0) });
     let blur = Animated::new(if old_folder.is_some() { OTHER_TILES_BLUR } else { 0.0 });
-    MotionState { target_folder: old_folder.map(str::to_string), tiles, meta, card, content, fading: vec![], tail_y: Animated::new(old.pins_height), blur }
+    let tail_opacity = Animated::new(if old_folder.is_some() { 1.0 - OTHER_TILES_DIM } else { 1.0 });
+    MotionState { target_folder: old_folder.map(str::to_string), tiles, meta, card, content, fading: vec![], tail_y: Animated::new(old.pins_height), tail_opacity, blur }
 }
 
 impl MotionState {
@@ -287,6 +290,7 @@ impl FolderMotion {
         let content_d = state.content.as_mut().map(|c| prep(&mut c.opacity, 1.0, Some(spring), now));
         let fading_d: Vec<Driven> = state.fading.iter_mut().map(|c| prep(&mut c.opacity, 0.0, Some(spring), now)).collect();
         let tail_d = prep(&mut state.tail_y, new.pins_height, Some(spring), now);
+        let tail_opacity_d = prep(&mut state.tail_opacity, if new_folder.is_some() { 1.0 - OTHER_TILES_DIM } else { 1.0 }, Some(spring), now);
         let blur_target = if new_folder.is_some() { OTHER_TILES_BLUR } else { 0.0 };
         let blur_d = prep(&mut state.blur, blur_target, Some(spring), now);
         // The folder being opened (or folded away) stays sharp; every other pinned tile blurs.
@@ -335,12 +339,19 @@ impl FolderMotion {
         start::paint_heading_layer(&heading, cx, body_w, new.empty);
         body.Children()?.InsertAtTop(&heading.visual)?;
 
-        // Tail below the grid: slides with the grid's bottom edge.
+        // Tail below the grid: slides with the grid's bottom edge and recedes with the
+        // other inactive content while a folder is open.
         if new.tail_h > 0.01 {
             let tail = gfx.layer()?;
             start::paint_tail_layer(&tail, cx, body_w, new.tail_h);
             tail.visual.SetOffset(Vector3 { X: 0.0, Y: tail_d.from * k, Z: 0.0 })?;
             apply(&tail_d, &tail.visual, h!("Offset.Y"), k, 0.0, 1.0)?;
+            let brush = blur_factory.CreateBrush()?;
+            brush.SetSourceParameter(h!("source"), tail.brush())?;
+            tail.visual.SetBrush(&brush)?;
+            apply(&blur_d, &brush, &blur_prop, k, 0.0, 1.0)?;
+            tail.visual.SetOpacity(tail_opacity_d.from.clamp(0.0, 1.0))?;
+            apply(&tail_opacity_d, &tail.visual, h!("Opacity"), 1.0, 0.0, 1.0)?;
             body.Children()?.InsertAtTop(&tail.visual)?;
         }
 

@@ -549,6 +549,11 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
+            Slide::StartRows => {
+                let lo = smooth_core::config::SearchCfg::START_ROWS_MIN as f32;
+                let hi = smooth_core::config::SearchCfg::START_ROWS_MAX as f32;
+                self.set(|c| c.search.start_rows = (lo + (hi - lo) * v).round().clamp(lo, hi) as u8);
+            }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
@@ -968,7 +973,9 @@ impl App {
         let Some((w, slot, p)) = self.focus else { return false };
         let Some(n) = self.index(w) else { return false };
         let Some((Act::Slide(s), v)) = self.screens[n].spot(slot, p).map(|(s, _)| (s.act.clone(), s.value)) else { return false };
-        self.slide_to(&s, (v + by).clamp(0.0, 1.0));
+        // A row count moves by whole rows, whatever the length of its range.
+        let step = if s == Slide::StartRows { by.signum() / (smooth_core::config::SearchCfg::START_ROWS_MAX - smooth_core::config::SearchCfg::START_ROWS_MIN) as f32 } else { by };
+        self.slide_to(&s, (v + step).clamp(0.0, 1.0));
         self.slide_end(&s);
         true
     }

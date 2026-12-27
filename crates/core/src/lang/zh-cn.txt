@@ -554,3 +554,6 @@ km/h = km/h
 10 s = 10 秒
 20 s = 20 秒
 Auto = 自动
+Menu height = 菜单高度
+Fixed = 固定
+Visible rows = 可见行数

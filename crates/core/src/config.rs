@@ -57,6 +57,10 @@ choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(
+    /// Whether Start takes the height of its pinned grid, or a fixed number of rows.
+    StartHeight { Auto, Fixed }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -254,6 +258,29 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Start grows with its pinned rows, or keeps room for `start_rows` rows.
+    pub start_height: StartHeight,
+    /// Rows of pinned apps and folders kept in view in fixed height, 1 to 10.
+    pub start_rows: u8,
+}
+
+impl SearchCfg {
+    pub const START_ROWS_MIN: u8 = 1;
+    pub const START_ROWS_MAX: u8 = 10;
+
+    /// Height of the scrollable body in logical pixels, including its heading.
+    pub fn start_body(&self, rows: usize, extras: f32, room: f32, tile: f32) -> f32 {
+        let room = room.max(0.0);
+        let (count, tail) = match self.start_height {
+            StartHeight::Auto => (rows.max(1) as f32, extras),
+            StartHeight::Fixed => (self.start_rows.clamp(Self::START_ROWS_MIN, Self::START_ROWS_MAX) as f32, 0.0),
+        };
+        let available = ((room - tail - 30.0) / tile).floor();
+        if available < 1.0 {
+            return room;
+        }
+        30.0 + count.min(available) * tile + tail
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -371,7 +398,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, start_height: StartHeight::Auto, start_rows: 3 }
     }
 }
 impl Default for Alerts {
@@ -460,6 +487,7 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        self.search.start_rows = self.search.start_rows.clamp(SearchCfg::START_ROWS_MIN, SearchCfg::START_ROWS_MAX);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -501,6 +529,39 @@ mod tests {
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn start_height_is_automatic_by_default_and_keeps_fixed_rows() {
+        let old = Config::parse("[search]\nrecent = false\n");
+        assert_eq!((old.search.start_height, old.search.start_rows), (StartHeight::Auto, 3));
+        let mut c = old;
+        c.search.start_height = StartHeight::Fixed;
+        c.search.start_rows = 8;
+        let text = toml::to_string_pretty(&c).unwrap();
+        let saved = Config::parse(&text);
+        assert_eq!((saved.search.start_height, saved.search.start_rows), (StartHeight::Fixed, 8), "{text}");
+        assert_eq!(Config::parse("[search]\nstart_rows = 0\n").search.start_rows, SearchCfg::START_ROWS_MIN);
+        assert_eq!(Config::parse("[search]\nstart_rows = 11\n").search.start_rows, SearchCfg::START_ROWS_MAX);
+        assert_eq!(Config::parse("[search]\nstart_height = \"unknown\"\n").search.start_height, StartHeight::Auto);
+    }
+
+    #[test]
+    fn start_rows_fit_the_screen_and_keep_a_fixed_viewport() {
+        let mut s = SearchCfg::default();
+        assert_eq!(s.start_body(5, 80., 900., 92.), 570.);
+        assert_eq!(s.start_body(20, 80., 400., 92.), 386.);
+        s.start_height = StartHeight::Fixed;
+        for n in 1..=10 {
+            s.start_rows = n;
+            for pins in [0, 1, 15] {
+                for tail in [0., 178., 254.8, 432.8] {
+                    assert_eq!(s.start_body(pins, tail, 960., 92.), 30. + n as f32 * 92.);
+                }
+            }
+        }
+        assert_eq!(s.start_body(20, 0., 400., 92.), 398.);
+        assert_eq!(s.start_body(20, 0., 80., 92.), 80.);
     }
 
     #[test]

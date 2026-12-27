@@ -11,7 +11,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
+use smooth_core::config::{start_remove_app, Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, StartItem, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
@@ -83,6 +83,12 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// Move Start tiles along or notice a folder hover that has rested long enough.
+    StartAnim,
+    /// The confirm/cancel buttons beside the folder name field are animating in.
+    FolderEdit,
+    /// Tray icons are appearing, disappearing or moving to a new order.
+    TrayAnim,
 }
 
 struct TrayMenu {
@@ -179,6 +185,12 @@ pub struct App {
     pub last: (i32, i32),
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
+    /// The last left click on an open folder's title, for selecting the whole name on double-click.
+    pub(crate) last_folder_click: Option<(Instant, f32, f32)>,
+    /// The high-resolution timer is held while the folder rename controls are animating.
+    pub(crate) folder_edit_fast: bool,
+    /// The high-resolution timer is held while tray icons are animating.
+    pub(crate) tray_anim_fast: bool,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
     pub grab: crate::input::Grab,
@@ -263,6 +275,7 @@ impl App {
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
+        st.night_light = os::nightlight::active();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -297,6 +310,9 @@ impl App {
             last: (0, 0),
             switch_cursor: None,
             key_used: false,
+            last_folder_click: None,
+            folder_edit_fast: false,
+            tray_anim_fast: false,
             turned: 0,
             grab: crate::input::Grab::None,
             focus_tray: false,
@@ -347,6 +363,7 @@ impl App {
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        jobs::night_light(&a.link);
         a.refresh_apps();
         a.wallpaper();
         a.power();
@@ -432,6 +449,8 @@ impl App {
     fn settle(&mut self) -> Option<Instant> {
         if self.dirty != 0 {
             self.aside();
+            let moving = self.sync_tray_anims();
+            self.wake_tray_anim(moving);
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
         }
@@ -440,6 +459,18 @@ impl App {
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
                 next = Some(next.map_or(t, |n| n.min(t)));
+            }
+        }
+        if self.screens.iter_mut().any(|s| s.take_paint_request()) {
+            // A local folder motion has settled: show the steady painting again.
+            self.aside();
+            let dirty = std::mem::take(&mut self.dirty) | topic::VIEW;
+            self.refresh(dirty);
+            let now = Instant::now();
+            for s in &mut self.screens {
+                if let Some(t) = s.tick(now) {
+                    next = Some(next.map_or(t, |n| n.min(t)));
+                }
             }
         }
         self.timers.iter().map(|t| t.1).chain(next).min()
@@ -714,6 +745,9 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::StartAnim => self.start_anim_tick(),
+            Tick::FolderEdit => self.folder_edit_tick(),
+            Tick::TrayAnim => self.tray_anim_tick(),
         }
     }
 
@@ -963,6 +997,13 @@ impl App {
                     self.dirty |= topic::NET;
                 }
             }
+            Msg::NightLight => {
+                let on = os::nightlight::active();
+                if st.night_light != on {
+                    st.night_light = on;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::Screens(v) => {
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     st.screens = v;
@@ -1052,13 +1093,22 @@ impl App {
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
-                let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
+                let mut start = st
+                    .cfg
+                    .bar
+                    .start_pins
+                    .clone()
+                    .filter(|items| items.iter().any(|item| match item { StartItem::App(app) => app == &id, StartItem::Folder(folder) => folder.apps.contains(&id) }));
                 let bar = Some(st.pins().to_vec()).filter(|v| v.contains(&id));
                 if start.is_some() || bar.is_some() {
-                    let without = |v: Vec<String>| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>();
-                    let (start, bar) = (start.map(without), bar.map(without));
-                    self.set(|c| {
-                        c.bar.start_pins = start.or(c.bar.start_pins.take());
+                    if let Some(items) = &mut start {
+                        start_remove_app(items, &id);
+                    }
+                    let bar = bar.map(|v| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>());
+                    self.set(move |c| {
+                        if let Some(items) = start {
+                            c.bar.start_pins = Some(items);
+                        }
                         c.bar.pins = bar.or(c.bar.pins.take());
                     });
                 }
@@ -1383,9 +1433,27 @@ impl App {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
-        let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
+        let bar = st.cfg.bar.pins.as_deref().map(mend);
+        let start = st.cfg.bar.start_pins.clone().map(|items| {
+            items
+                .into_iter()
+                .map(|item| match item {
+                    StartItem::App(id) => {
+                        let mut ids = mend(std::slice::from_ref(&id));
+                        StartItem::App(ids.pop().unwrap_or(id))
+                    }
+                    StartItem::Folder(mut folder) => {
+                        folder.apps = mend(&folder.apps);
+                        StartItem::Folder(folder)
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        self.set(|c| {
+            c.bar.pins = bar;
+            c.bar.start_pins = start;
+        });
     }
 
     /// Read the list of windows and match them with apps.
@@ -1650,6 +1718,8 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        let was_start = self.panel() == Some(&What::Start);
+        let was_settings = matches!(self.panel(), Some(What::Settings(_)));
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1657,6 +1727,12 @@ impl App {
         self.st.monitor = monitor;
         self.focus = None;
         self.set_field(None);
+        if was_settings {
+            self.reset_start_import_prompt();
+        }
+        if was_start && what != What::Start {
+            self.reset_start_transient();
+        }
         if fresh {
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
         }
@@ -1696,6 +1772,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                self.reset_start_transient();
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.set_field(Some(Field::Search));
@@ -1735,6 +1812,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.prepare_start_import();
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
@@ -1756,6 +1834,12 @@ impl App {
         }
         self.commit_field();
         self.set_field(None);
+        if p.what == What::Start {
+            self.reset_start_transient();
+        }
+        if matches!(p.what, What::Settings(_)) {
+            self.reset_start_import_prompt();
+        }
         self.forget_password();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
@@ -1940,15 +2024,34 @@ impl App {
     fn tray(&mut self, e: tray::Event) {
         match e {
             tray::Event::Icons(v) => {
+                // Keep images of icons that are fading out of an animation, and replace
+                // the rest with stable keys that follow the icon across list changes.
+                let keep: std::collections::HashSet<String> =
+                    self.st.tray_pin_anim.keys().chain(self.st.tray_bg_anim.keys()).cloned().collect();
                 let mut icons = self.st.icons.borrow_mut();
-                icons.retain(|k, _| !k.starts_with("tray:"));
-                for (i, t) in v.iter().enumerate() {
-                    let b = t.image.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone()));
-                    icons.insert(format!("tray:{i}"), b);
+                icons.retain(|k, _| !k.starts_with("tray:") || k.strip_prefix("tray:").is_some_and(|key| keep.contains(key)));
+                for t in &v {
+                    if let Some(p) = &t.image {
+                        icons.insert(format!("tray:{}", t.pin_key), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
+                    }
                 }
                 drop(icons);
                 self.st.tray = v;
-                self.dirty |= topic::TRAY;
+                self.sync_tray_orders();
+                // A reorder in progress keeps going; any newly saved key joins its end.
+                let current = match self.st.tray_drag.as_ref().map(|d| d.zone) {
+                    Some(TrayZone::Pinned) => Some(self.st.cfg.bar.tray_pins.clone()),
+                    Some(TrayZone::Background) => Some(self.st.cfg.bar.tray_order.clone()),
+                    None => None,
+                };
+                if let (Some(order), Some(drag)) = (current, self.st.tray_drag.as_mut()) {
+                    for key in order {
+                        if !drag.order.contains(&key) {
+                            drag.order.push(key);
+                        }
+                    }
+                }
+                self.dirty |= topic::TRAY | topic::ICONS | topic::VIEW;
             }
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
@@ -2183,6 +2286,7 @@ impl App {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;
+        self.sync_start_folder();
     }
 
     pub fn save(&mut self) {
@@ -2215,6 +2319,8 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.folder_edit_fast_timer(false);
+        self.tray_anim_fast_timer(false);
         self.screen_time();
         self.save();
         audio::stop_listening();

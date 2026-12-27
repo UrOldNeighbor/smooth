@@ -6,13 +6,29 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::power::Mode;
 use std::rc::Rc;
+use std::time::Instant;
 
 const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
+const TRAY_CELL_W: f32 = (W - 2.0 * PAD) / TRAY_COLS as f32;
+const TRAY_CELL_H: f32 = 42.0;
+const TRAY_SLOT: f32 = 38.0;
 
-fn tray(st: &State) -> Vec<usize> {
-    st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
+/// Slot rectangles of the unpinned tray grid in the Quick settings page, in page units.
+pub(crate) fn tray_grid_slots(st: &State, ctx: Ctx, count: usize) -> Vec<Rect> {
+    let mut y = PAD + 62.0 + 8.0 + 62.0 + 12.0;
+    if brightness(st, ctx).is_some() {
+        y += 38.0 + 10.0;
+    }
+    y += 38.0 + 10.0 + 152.0 + 28.0;
+    (0..count)
+        .map(|i| {
+            let (row, col) = (i / TRAY_COLS, i % TRAY_COLS);
+            let cell = rect(PAD + col as f32 * TRAY_CELL_W, y + row as f32 * TRAY_CELL_H, TRAY_CELL_W, TRAY_CELL_H);
+            cell.center(TRAY_SLOT, TRAY_SLOT)
+        })
+        .collect()
 }
 
 fn tray_label(st: &State, i: usize) -> String {
@@ -28,13 +44,50 @@ pub(super) fn toggle_pin(key: String) -> Act {
     Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key)))
 }
 
-pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect) {
+/// The picture key of a tray icon, stable across list reordering and relaunches.
+pub(super) fn tray_picture_key(key: &str) -> String {
+    format!("tray:{key}")
+}
+
+pub(super) fn draw_tray_picture(ui: &Ui, key: &str, r: Rect, alpha: f32) {
+    if alpha > 0.001 {
+        ui.picture_alpha(&IconRef::File(tray_picture_key(key)), r, alpha.clamp(0.0, 1.0));
+    }
+}
+
+/// Registers a tray icon spot with the stable key so it can be dragged and clicked.
+pub(super) fn tray_spot(ui: &mut Ui, i: usize, key: &str, q: Rect) -> Rect {
     let tip = tray_label(ui.st, i);
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(16.0, 16.0));
+    s.drag = Some(key.to_string());
+    q
 }
+
+/// Draws a tray icon scaled inside a slot, used for both resting and animated states.
+pub(super) fn draw_tray_in_slot(ui: &mut Ui, key: &str, slot: Rect, base: f32, alpha: f32) {
+    if alpha <= 0.001 || slot.w <= 0.001 {
+        return;
+    }
+    let sc = (slot.w / base).clamp(0.0, 1.25);
+    let side = 16.0 * sc;
+    draw_tray_picture(ui, key, rect(slot.cx() - side / 2.0, slot.cy() - side / 2.0, side, side), alpha);
+}
+
+/// The quiet gap marking where a dragged tray icon will land.
+pub(super) fn tray_placeholder(ui: &Ui, slot: Rect) {
+    let a = slot.center(24.0, 24.0);
+    ui.p.fill(a, 8.0, ui.c.track);
+}
+
+/// The dragged tray icon following the pointer.
+pub(super) fn tray_ghost(ui: &Ui, key: &str, at: (f32, f32), alpha: f32, scale: f32) {
+    let side = 16.0 * scale;
+    draw_tray_picture(ui, key, rect(at.0 - side / 2.0, at.1 - side / 2.0, side, side), alpha);
+}
+
+
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
 }
@@ -54,11 +107,12 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
-            let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            let n = st.tray_background().len().div_ceil(TRAY_COLS) as f32;
+            let tray_rows = if st.tray_all().is_empty() { 0.0 } else { 28.0 + n * TRAY_CELL_H + 8.0 };
+            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + tray_rows + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
-        Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
+        Quick::Tray => (PAD * 2.0 + 48.0 + st.tray_all().len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
@@ -72,7 +126,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Tray => {
             let mut a = a;
             head(ui, &mut a, tr("Show on the bar"), None);
-            let n = tray(ui.st).len();
+            let n = ui.st.tray_all().len();
             if n == 0 {
                 ui.center(tr("No tray icons"), a, 13.0, 400, ui.c.dim);
             } else {
@@ -123,13 +177,14 @@ fn wide(ui: &mut Ui, r: Rect, glyph: char, title: &str, sub: &str, on: bool, act
     ui.text(sub, rect(a.x, a.cy() + 1.0, a.w, 16.0), 11.5, 400, c.dim);
 }
 
-fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act) {
+fn small(ui: &mut Ui, r: Rect, glyph: char, label: &str, on: Option<bool>, act: Act, alt: Act) {
     let c = ui.c;
     let lit = on == Some(true);
     ui.p.fill(r, 15.0, if lit { c.accent } else { c.card });
     ui.p.icon(glyph, rect(r.x, r.y + 9.0, r.w, 24.0), 17.0, if lit { c.on_accent } else { c.text });
     ui.center(label, rect(r.x + 3.0, r.bottom() - 25.0, r.w - 6.0, 16.0), 10.8, 400, if lit { c.on_accent } else { c.dim });
     let s = ui.spot(r, label, 15.0, act);
+    s.alt = alt;
     if let Some(v) = on {
         s.role = Role::Toggle(v);
     }
@@ -212,20 +267,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     } else {
         shortcuts(ui, tiles);
     }
-    let icons = tray(st);
-    if !icons.is_empty() {
-        let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
-        let label = tr("Pin icons");
-        let width = ui.p.measure(label, 13.0, 600) + 40.0;
-        ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
-        ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
-        for row in icons.chunks(TRAY_COLS) {
-            for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                tray_icon(ui, *i, r.center(38.0, 38.0));
-            }
-        }
-        a.cut_top(8.0);
-    }
+    tray_section(ui, &mut a);
     let mut foot = a.cut_top(36.0);
     ui.icon_button(foot.cut_right(36.0), g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power)));
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
@@ -242,27 +284,89 @@ fn main(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn tray_section(ui: &mut Ui, a: &mut Rect) {
+    let st = ui.st;
+    let c = ui.c;
+    if st.tray_all().is_empty() {
+        return;
+    }
+    let mut heading = a.cut_top(28.0).inset(4.0, 0.0);
+    let label = tr("Pin icons");
+    let width = ui.p.measure(label, 13.0, 600) + 40.0;
+    ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
+    ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
+    let icons = st.tray_background();
+    let rows = icons.len().div_ceil(TRAY_COLS);
+    let now = Instant::now();
+    if rows > 0 {
+        let drag = st.tray_drag.as_ref().filter(|d| d.zone == TrayZone::Background);
+        let slots = tray_grid_slots(st, ui.ctx, icons.len());
+        for ((i, key), slot) in icons.iter().zip(slots.iter().copied()) {
+            if let Some(d) = drag.filter(|d| d.key == *key) {
+                tray_placeholder(ui, d.place.rect(now));
+                continue;
+            }
+            let (r, alpha) = match st.tray_bg_anim.get(key) {
+                Some(anim) => (anim.rect(now), anim.alpha_at(now)),
+                None => (slot, 1.0),
+            };
+            if alpha > 0.001 {
+                let side = (r.w / TRAY_SLOT).clamp(0.0, 1.25);
+                let q = rect(r.cx() - TRAY_SLOT * side / 2.0, r.cy() - TRAY_SLOT * side / 2.0, TRAY_SLOT * side, TRAY_SLOT * side);
+                draw_tray_in_slot(ui, key, r, TRAY_SLOT, alpha);
+                if alpha > 0.35 {
+                    tray_spot(ui, *i, key, q);
+                }
+            }
+        }
+    }
+    // Icons that just left the background group fade out where they were, even
+    // when the last one leaves and no slots remain.
+    for (key, anim) in &st.tray_bg_anim {
+        if icons.iter().any(|(_, k)| k == key) {
+            continue;
+        }
+        let alpha = anim.alpha_at(now);
+        if alpha > 0.001 {
+            draw_tray_in_slot(ui, key, anim.rect(now), TRAY_SLOT, alpha);
+        }
+    }
+    if let Some(d) = st.tray_drag.as_ref().filter(|d| d.zone == TrayZone::Background) {
+        let at = (d.pointer.0 - d.offset.0, d.pointer.1 - d.offset.1);
+        let alpha = if d.over { 0.95 } else { 0.32 };
+        tray_ghost(ui, &d.key, at, alpha, 1.12);
+    }
+    a.cut_top(rows as f32 * TRAY_CELL_H);
+    a.cut_top(8.0);
+}
+
 fn shortcuts(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let focus = st.timer.as_ref().is_some_and(|t| t.focus);
-    let tiles: [(char, &str, Option<bool>, Act); 8] = [
-        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true))),
-        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }),
-        (g::BRUSH, if c.dark { tr("Dark") } else { tr("Light") }, Some(c.dark), {
-            let dark = c.dark;
-            Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
-        }),
-        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
-        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
-        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
+    let tiles: [(char, &str, Option<bool>, Act, Act); 8] = [
+        (g::BELL, tr("Quiet"), Some(st.cfg.alerts.do_not_disturb), Act::Set(Rc::new(|c| c.alerts.do_not_disturb ^= true)), Act::None),
+        (g::FOCUS, tr("Focus"), Some(focus), if focus { Act::TimerStop } else { Act::Focus }, Act::None),
+        (
+            g::BRUSH,
+            if c.dark { tr("Dark") } else { tr("Light") },
+            Some(c.dark),
+            {
+                let dark = c.dark;
+                Act::Set(Rc::new(move |c| c.look.theme = if dark { smooth_core::config::Theme::Light } else { smooth_core::config::Theme::Dark }))
+            },
+            Act::None,
+        ),
+        (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into()), Act::None),
+        (g::PICKER, tr("Colour picker"), None, Act::ColorPicker, Act::None),
+        (g::NIGHT, tr("Night light"), st.night_light, Act::NightLight, Act::Url("ms-settings:nightlight".into())),
+        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into()), Act::None),
+        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into()), Act::None),
     ];
     let mut it = tiles.into_iter();
     for _ in 0..2 {
         for r in a.cut_top(66.0).columns(4, 8.0) {
-            if let Some((gl, l, on, act)) = it.next() {
-                small(ui, r, gl, l, on, act);
+            if let Some((gl, l, on, act, alt)) = it.next() {
+                small(ui, r, gl, l, on, act, alt);
             }
         }
         a.cut_top(8.0);
@@ -367,15 +471,15 @@ pub fn body(ui: &mut Ui, q: Quick) {
     let mut a = ui.p.area();
     match q {
         Quick::Tray => {
-            for i in tray(st) {
+            for i in st.tray_all() {
                 let r = a.cut_top(46.0).inset(0.0, 2.0);
                 let key = st.tray[i].pin_key.clone();
                 let label = tray_label(st, i);
                 let on = st.cfg.bar.tray_pins.contains(&key);
                 ui.p.fill(r, 13.0, c.card);
-                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key));
+                ui.toggle(r, 12.0, 13.0, on, &label, toggle_pin(key.clone()));
                 let mut row = r.inset(12.0, 0.0);
-                ui.picture(&IconRef::File(format!("tray:{i}")), row.cut_left(22.0).center(16.0, 16.0));
+                draw_tray_picture(ui, &key, row.cut_left(22.0).center(16.0, 16.0), 1.0);
                 row.cut_left(10.0);
                 row.cut_right(54.0);
                 ui.text(&label, row, 13.0, 500, c.text);

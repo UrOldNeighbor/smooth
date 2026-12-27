@@ -6,7 +6,7 @@ use crate::state::*;
 use crate::surface::{Place, Poke};
 use crate::ui::Role;
 use crate::uia::Ask;
-use crate::views::topic;
+use crate::views::{bar, quick, topic};
 use crate::win::{self, Button, Ev};
 use smooth_core::config::{Bar, Island};
 use smooth_core::edit::{Move, TextBox};
@@ -14,6 +14,7 @@ use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -31,6 +32,7 @@ pub enum Grab {
         x: f32,
         y: f32,
         drag: Option<String>,
+        start: Option<StartSource>,
         take: Option<u64>,
     },
     /// The slider and its box, and whether it is one of the thick ones.
@@ -38,19 +40,134 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    /// A pinned app, folder or folder app being moved in Start.
+    Start,
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
+    /// A tray icon being reordered in its group.
+    Tray(TrayDragGrab),
+}
+
+/// Where a tray drag started and which icon it carries (stable key, not a list index).
+pub struct TrayDragGrab {
+    pub n: usize,
+    pub slot: Slot,
+    pub zone: TrayZone,
+    pub key: String,
+    /// Foreground app to give the keyboard back to after a bar drag, or 0.
+    pub restore: isize,
 }
 
 /// Pointer travel that turns a click into a drag.
 const APP_DRAG: f32 = 5.0;
+const START_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
+const TRAY_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
+
+fn tray_slots_bounds(slots: &[Rect]) -> Option<Rect> {
+    let first = *slots.first()?;
+    let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.right(), first.bottom());
+    for r in slots.iter().skip(1) {
+        x0 = x0.min(r.x);
+        y0 = y0.min(r.y);
+        x1 = x1.max(r.right());
+        y1 = y1.max(r.bottom());
+    }
+    Some(rect(x0 - 6.0, y0 - 6.0, x1 - x0 + 12.0, y1 - y0 + 12.0))
+}
+
+fn tray_point_inside(b: Rect, at: (f32, f32)) -> bool {
+    b.contains(at.0, at.1)
+}
+
+/// Insertion gap in the background tray grid: the row follows the pointer's height,
+/// and inside that row the gap follows its horizontal position.
+fn tray_grid_gap(slots: &[Rect], at: (f32, f32)) -> usize {
+    const COLS: usize = 8;
+    if slots.is_empty() {
+        return 0;
+    }
+    let rows = slots.len().div_ceil(COLS);
+    let row = (0..rows)
+        .min_by(|a, b| (slots[*a * COLS].cy() - at.1).abs().total_cmp(&(slots[*b * COLS].cy() - at.1).abs()))
+        .unwrap_or(0);
+    let start = row * COLS;
+    let end = (start + COLS).min(slots.len());
+    start + slots[start..end].iter().filter(|r| r.cx() < at.0).count()
+}
+
+/// Builds the new full saved order after moving `key` to `gap` in the visible order.
+/// Keys that are temporarily absent keep their exact positions in the list.
+fn tray_order_with_gap(order: &[String], keys: &[String], key: &str, gap: usize) -> Option<Vec<String>> {
+    let pos = keys.iter().position(|k| k == key)?;
+    if gap == pos || gap == pos + 1 || keys.is_empty() {
+        return None;
+    }
+    let reduced = if gap > pos { gap - 1 } else { gap }.min(keys.len().saturating_sub(1));
+    let mut new_keys = keys.to_vec();
+    new_keys.remove(pos);
+    new_keys.insert(reduced.min(new_keys.len()), key.to_string());
+    let slots: Vec<usize> = order.iter().enumerate().filter(|(_, k)| keys.contains(k)).map(|(i, _)| i).collect();
+    let mut next = order.to_vec();
+    for (at, new_key) in slots.into_iter().zip(new_keys) {
+        next[at] = new_key;
+    }
+    (next != order).then_some(next)
+}
+
+/// Moves the icons of one tray group to their targets, births new ones and fades out
+/// removed ones. The dragged icon snaps to the pointer's ghost slot instead of lagging.
+fn sync_tray_map(map: &mut HashMap<String, StartAnim>, targets: &[(String, Rect)], snap: Option<&str>, now: Instant, spring: Option<smooth_motion::Spring>) -> bool {
+    for (key, target) in targets {
+        let sp = if snap == Some(key.as_str()) { None } else { spring };
+        if let Some(anim) = map.get_mut(key) {
+            let same = [anim.x.target(), anim.y.target(), anim.w.target(), anim.h.target()].into_iter().zip([target.x, target.y, target.w, target.h]).all(|(a, b)| (a - b).abs() < 1e-3);
+            if !same {
+                anim.move_to(now, *target, sp);
+            }
+            if (anim.alpha.target() - 1.0).abs() > 1e-3 {
+                anim.alpha.go(now, 1.0, sp);
+            }
+        } else {
+            let birth = 0.6;
+            let small = rect(target.cx() - target.w * birth / 2.0, target.cy() - target.h * birth / 2.0, target.w * birth, target.h * birth);
+            let mut anim = StartAnim::new(small);
+            anim.alpha.set(0.0);
+            anim.move_to(now, *target, sp);
+            anim.alpha.go(now, 1.0, sp);
+            map.insert(key.clone(), anim);
+        }
+    }
+    let wanted: Vec<&str> = targets.iter().map(|(k, _)| k.as_str()).collect();
+    let mut gone = Vec::new();
+    for (key, anim) in map.iter_mut() {
+        if wanted.contains(&key.as_str()) {
+            continue;
+        }
+        // Start leaving once, around the place the icon had reached; the rest of the fade
+        // keeps that same target so it does not shrink or restart every frame.
+        if anim.alpha.target() > 1e-3 {
+            let (tx, ty, tw, th) = (anim.x.target(), anim.y.target(), anim.w.target(), anim.h.target());
+            let birth = 0.6;
+            let small = rect(tx + tw * (1.0 - birth) / 2.0, ty + th * (1.0 - birth) / 2.0, tw * birth, th * birth);
+            anim.move_to(now, small, spring);
+            anim.alpha.go(now, 0.0, spring);
+        }
+        if anim.settled(now) {
+            gone.push(key.clone());
+        }
+    }
+    for key in gone {
+        map.remove(&key);
+    }
+    map.values().any(|a| !a.settled(now))
+}
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
@@ -125,10 +242,32 @@ impl App {
                     self.take_out(id, scale);
                 }
             }
-            Grab::Press { slot, place, x: px, y: py, drag, button, .. } => {
+            Grab::Press { slot, place, x: px, y: py, drag, start, button, .. } => {
                 let far = (x - px).hypot(y - py);
                 if *button != Button::Left {
                     return;
+                }
+                if far > TRAY_DRAG {
+                    let tray_key = match self.screens[n].spot(*slot, *place) {
+                        Some((s, _)) if matches!(s.act, Act::Tray(_)) => s.drag.clone(),
+                        _ => None,
+                    };
+                    if let Some(key) = tray_key {
+                        let (slot, place) = (*slot, *place);
+                        self.begin_tray_drag(n, slot, place, key, x, y);
+                        return;
+                    }
+                }
+                if far > START_DRAG {
+                    if let Some(source) = start.clone() {
+                        let (slot, place) = (*slot, *place);
+                        self.hide_tip();
+                        self.feel(n, slot, place, None);
+                        self.grab = Grab::Start;
+                        self.point(n, None);
+                        self.begin_start_drag(n, x, y, source);
+                        return;
+                    }
                 }
                 match (slot, drag.clone()) {
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
@@ -172,10 +311,12 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::Start => self.move_start_drag(n, x, y),
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
+            Grab::Tray(_) => self.move_tray_drag(n, x, y),
             Grab::Window => {}
         }
     }
@@ -338,6 +479,10 @@ impl App {
 
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
+        // A second button during a tray reorder must not open menus or start anything else.
+        if matches!(self.grab, Grab::Tray(_)) {
+            return;
+        }
         if matches!(self.grab, Grab::Window) {
             // Any other button means "never mind".
             win::capture(None);
@@ -377,6 +522,17 @@ impl App {
             self.keep_open(h);
         }
         win::capture(Some(h));
+        // A double-click on an open folder's title selects the whole name, ready to replace.
+        let folder_title = matches!(&spot.act, Act::Field(Field::FolderName)) && button == Button::Left;
+        let double_title = if folder_title {
+            let now = Instant::now();
+            let again = self.last_folder_click.is_some_and(|(then, px, py)| now.saturating_duration_since(then) <= smooth_platform::tray::double_click_time() && (x - px).hypot(y - py) <= 12.0);
+            self.last_folder_click = (!again).then_some((now, x, y));
+            again
+        } else {
+            self.last_folder_click = None;
+            false
+        };
         self.grab = match (&spot.act, button) {
             (Act::Slide(s), Button::Left) => {
                 let thick = spot.r.h > 26.0;
@@ -385,15 +541,25 @@ impl App {
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
-                Grab::Text(*f, slot)
+                if double_title {
+                    if let Some(t) = self.st.drafts.get_mut(f) {
+                        t.select_all();
+                    }
+                    // Keep the selection stable: a tiny move of the held mouse must not
+                    // collapse it back to a caret. The next click places the caret again.
+                    self.dirty |= topic::EDIT | topic::VIEW;
+                    Grab::None
+                } else {
+                    self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                    Grab::Text(*f, slot)
+                }
             }
             _ => {
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
                 }
                 self.feel(n, slot, place, Some((x, y)));
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), take: spot.take }
+                Grab::Press { win: h, slot, place, label: spot.label.clone(), button, x, y, drag: spot.drag.clone(), start: spot.start.clone(), take: spot.take }
             }
         };
     }
@@ -423,6 +589,9 @@ impl App {
 
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
+        if matches!(self.grab, Grab::Tray(_)) && button != Button::Left {
+            return;
+        }
         if matches!(self.grab, Grab::Window) {
             self.moved(h, sx, sy);
         }
@@ -479,6 +648,8 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Start => self.finish_start_drag(n, x, y),
+            Grab::Tray(ctx) => self.finish_tray_drag(n, ctx, x, y),
             Grab::Window => self.drop_window(),
             _ => {}
         }
@@ -506,6 +677,11 @@ impl App {
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
+            }
+            Grab::Start => self.cancel_start_drag(),
+            Grab::Tray(ctx) => {
+                self.cancel_tray_drag();
+                self.restore_tray_focus(ctx.n, ctx.restore);
             }
             Grab::Window => {
                 self.shown.cargo = None;
@@ -551,6 +727,11 @@ impl App {
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::StartRows => {
+                let lo = smooth_core::config::SearchCfg::START_ROWS_MIN as f32;
+                let hi = smooth_core::config::SearchCfg::START_ROWS_MAX as f32;
+                self.set(|c| c.search.start_rows = (lo + (hi - lo) * v).round().clamp(lo, hi) as u8);
+            }
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -589,6 +770,244 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
+    // Tray icon order and its local animation.
+
+    /// Keeps the saved background order in step with newly seen tray icons: new icons
+    /// join the end, absent ones keep their place, and pinned icons are not listed there.
+    pub(crate) fn sync_tray_orders(&mut self) {
+        let pins = self.st.cfg.bar.tray_pins.clone();
+        let mut order = self.st.cfg.bar.tray_order.clone();
+        let mut seen: std::collections::HashSet<String> = order.iter().cloned().collect();
+        let mut changed = false;
+        for t in &self.st.tray {
+            if !t.available() || t.pin_key.is_empty() || pins.contains(&t.pin_key) {
+                continue;
+            }
+            if seen.insert(t.pin_key.clone()) {
+                order.push(t.pin_key.clone());
+                changed = true;
+            }
+        }
+        let before = order.len();
+        order.retain(|k| !pins.contains(k));
+        if order.len() != before {
+            changed = true;
+        }
+        if changed || order != self.st.cfg.bar.tray_order {
+            self.set(|c| c.bar.tray_order = order);
+        }
+    }
+
+    pub(crate) fn tray_anim_fast_timer(&mut self, on: bool) {
+        if self.tray_anim_fast == on {
+            return;
+        }
+        self.tray_anim_fast = on;
+        unsafe {
+            if on {
+                let _ = windows::Win32::Media::timeBeginPeriod(1);
+            } else {
+                let _ = windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+
+    pub(crate) fn wake_tray_anim(&mut self, moving: bool) {
+        if moving {
+            self.tray_anim_fast_timer(true);
+            self.after(Tick::TrayAnim, 8);
+        } else {
+            self.tray_anim_fast_timer(false);
+            self.cancel(Tick::TrayAnim);
+        }
+    }
+
+    pub(crate) fn tray_anim_tick(&mut self) {
+        self.dirty |= topic::TRAY | topic::ICONS | topic::VIEW;
+    }
+
+    /// Updates both tray animation maps from the current saved/preview orders.
+    pub(crate) fn sync_tray_anims(&mut self) -> bool {
+        if self.st.tray.is_empty() && self.st.tray_pin_anim.is_empty() && self.st.tray_bg_anim.is_empty() && self.st.tray_drag.is_none() {
+            return false;
+        }
+        let now = Instant::now();
+        let spring = self.motion.follow();
+        let pins = self.st.tray_pinned();
+        let mut pin_targets: Vec<(String, Rect)> = if pins.is_empty() {
+            Vec::new()
+        } else {
+            bar::status_pin_slots(&self.st, &self.gfx.shared, pins.len())
+                .into_iter()
+                .zip(pins.into_iter())
+                .map(|(slot, (_, key))| (key, slot))
+                .collect()
+        };
+        let bg = self.st.tray_background();
+        let qctx = self
+            .screens
+            .iter()
+            .find(|s| self.shown.panel.as_ref().is_some_and(|p| p.monitor == s.m.id && matches!(p.what, What::Quick(Quick::Main))))
+            .map(|s| s.ctx)
+            .or_else(|| self.screens.first().map(|s| s.ctx));
+        let mut bg_targets: Vec<(String, Rect)> = match qctx {
+            Some(ctx) if !bg.is_empty() => quick::tray_grid_slots(&self.st, ctx, bg.len()).into_iter().zip(bg.into_iter()).map(|(slot, (_, key))| (key, slot)).collect(),
+            _ => Vec::new(),
+        };
+        let drag = self.st.tray_drag.as_ref().map(|d| (d.zone, d.key.clone(), d.pointer, d.offset));
+        let mut place_moving = false;
+        if let Some((zone, ref key, pointer, offset)) = drag {
+            let (targets, base) = match zone {
+                TrayZone::Pinned => (&mut pin_targets as &mut Vec<(String, Rect)>, 32.0),
+                TrayZone::Background => (&mut bg_targets as &mut Vec<(String, Rect)>, 38.0),
+            };
+            if let Some(slot) = targets.iter().find(|(k, _)| k == key).map(|(_, r)| *r) {
+                if let Some(d) = self.st.tray_drag.as_mut() {
+                    d.place.move_to(now, slot, spring);
+                    place_moving = !d.place.settled(now);
+                }
+            }
+            if let Some(t) = targets.iter_mut().find(|(k, _)| k == key) {
+                t.1 = rect(pointer.0 - offset.0 - base / 2.0, pointer.1 - offset.1 - base / 2.0, base, base);
+            }
+        }
+        let pin_snap = drag.as_ref().filter(|(z, ..)| *z == TrayZone::Pinned).map(|(_, k, ..)| k.clone());
+        let bg_snap = drag.as_ref().filter(|(z, ..)| *z == TrayZone::Background).map(|(_, k, ..)| k.clone());
+        let mut moving = place_moving;
+        moving |= sync_tray_map(&mut self.st.tray_pin_anim, &pin_targets, pin_snap.as_deref(), now, spring);
+        moving |= sync_tray_map(&mut self.st.tray_bg_anim, &bg_targets, bg_snap.as_deref(), now, spring);
+        if !pin_targets.is_empty() || !bg_targets.is_empty() || drag.is_some() {
+            self.dirty |= topic::TRAY | topic::ICONS;
+        }
+        moving
+    }
+
+    fn tray_drag_geometry(&self, n: usize, zone: TrayZone) -> (Vec<String>, Vec<Rect>) {
+        match zone {
+            TrayZone::Pinned => {
+                let keys: Vec<String> = self.st.tray_pinned().into_iter().map(|(_, k)| k).collect();
+                let slots = bar::status_pin_slots(&self.st, &self.gfx.shared, keys.len());
+                (keys, slots)
+            }
+            TrayZone::Background => {
+                let keys: Vec<String> = self.st.tray_background().into_iter().map(|(_, k)| k).collect();
+                let slots = self.screens.get(n).map(|s| quick::tray_grid_slots(&self.st, s.ctx, keys.len())).unwrap_or_default();
+                (keys, slots)
+            }
+        }
+    }
+
+    fn begin_tray_drag(&mut self, n: usize, slot: Slot, place: Place, key: String, x: f32, y: f32) {
+        let zone = if self.st.cfg.bar.tray_pins.iter().any(|k| *k == key) { TrayZone::Pinned } else { TrayZone::Background };
+        let Some(rect) = self.screens.get(n).and_then(|s| s.surface(slot)).map(|s| s.rect) else { return };
+        let local = (x - rect.x, y - rect.y);
+        let (keys, slots) = self.tray_drag_geometry(n, zone);
+        let Some(at) = keys.iter().position(|k| *k == key) else { return };
+        let slot_rect = slots[at];
+        let offset = (local.0 - slot_rect.cx(), local.1 - slot_rect.cy());
+        let mut full = if zone == TrayZone::Pinned { self.st.cfg.bar.tray_pins.clone() } else { self.st.cfg.bar.tray_order.clone() };
+        if !full.iter().any(|k| k == &key) {
+            full.push(key.clone());
+        }
+        self.hide_tip();
+        self.squeeze(n, slot, false);
+        self.feel(n, slot, place, None);
+        self.point(n, None);
+        // A bar drag must hear Escape even while another app was in front.
+        let input = self.screens[n].input;
+        let front = wins::foreground();
+        let restore = if front != 0 && front != input && !self.screens.iter().any(|s| s.input == front) { front } else { 0 };
+        if restore != 0 {
+            win::focus(input);
+        }
+        self.st.tray_drag = Some(TrayDrag { zone, key: key.clone(), pointer: local, offset, over: true, order: full, place: StartAnim::new(slot_rect) });
+        self.grab = Grab::Tray(TrayDragGrab { n, slot, zone, key, restore });
+        self.dirty |= topic::TRAY | topic::ICONS | topic::VIEW;
+    }
+
+    fn restore_tray_focus(&self, n: usize, restore: isize) {
+        if restore != 0 && self.screens.get(n).is_some_and(|s| wins::foreground() == s.input) && wins::exists(restore) {
+            win::focus(restore);
+        }
+    }
+
+    fn move_tray_drag(&mut self, n: usize, x: f32, y: f32) {
+        let (sn, slot, zone, key) = match &self.grab {
+            Grab::Tray(ctx) => (ctx.n, ctx.slot, ctx.zone, ctx.key.clone()),
+            _ => return,
+        };
+        if sn != n {
+            if let Some(d) = self.st.tray_drag.as_mut() {
+                d.over = false;
+            }
+            self.dirty |= topic::TRAY | topic::ICONS | topic::VIEW;
+            return;
+        }
+        let Some(rect) = self.screens.get(n).and_then(|s| s.surface(slot)).map(|s| s.rect) else { return };
+        let local = (x - rect.x, y - rect.y);
+        let (keys, slots) = self.tray_drag_geometry(n, zone);
+        let inside = tray_slots_bounds(&slots).is_some_and(|b| tray_point_inside(b, local));
+        if let Some(drag) = self.st.tray_drag.as_mut() {
+            drag.pointer = local;
+            drag.over = inside;
+            if inside && !keys.is_empty() {
+                let gap = if zone == TrayZone::Pinned {
+                    slots.iter().filter(|r| r.cx() < local.0).count()
+                } else {
+                    tray_grid_gap(&slots, local)
+                };
+                if let Some(next) = tray_order_with_gap(&drag.order, &keys, &key, gap) {
+                    drag.order = next;
+                }
+            }
+        }
+        self.dirty |= topic::TRAY | topic::ICONS | topic::VIEW;
+    }
+
+    fn finish_tray_drag(&mut self, n: usize, ctx: TrayDragGrab, x: f32, y: f32) {
+        let Some(drag) = self.st.tray_drag.take() else {
+            self.restore_tray_focus(ctx.n, ctx.restore);
+            return;
+        };
+        let mut commit = false;
+        if ctx.n == n {
+            if let Some(rect) = self.screens.get(n).and_then(|s| s.surface(ctx.slot)).map(|s| s.rect) {
+                let local = (x - rect.x, y - rect.y);
+                let (_, slots) = self.tray_drag_geometry(n, ctx.zone);
+                commit = tray_slots_bounds(&slots).is_some_and(|b| tray_point_inside(b, local));
+            }
+        }
+        if commit {
+            let mut order = drag.order;
+            let current = match ctx.zone {
+                TrayZone::Pinned => self.st.cfg.bar.tray_pins.clone(),
+                TrayZone::Background => self.st.cfg.bar.tray_order.clone(),
+            };
+            for key in current {
+                if !order.contains(&key) {
+                    order.push(key);
+                }
+            }
+            match ctx.zone {
+                TrayZone::Pinned => self.set(|c| c.bar.tray_pins = order),
+                TrayZone::Background => self.set(|c| c.bar.tray_order = order),
+            }
+        } else {
+            self.dirty |= topic::TRAY | topic::ICONS | topic::VIEW;
+        }
+        self.restore_tray_focus(ctx.n, ctx.restore);
+    }
+
+    pub(crate) fn cancel_tray_drag(&mut self) {
+        if matches!(self.grab, Grab::Tray(_)) {
+            self.grab = Grab::None;
+            win::capture(None);
+        }
+        if self.st.tray_drag.take().is_some() {
+            self.dirty |= topic::TRAY | topic::ICONS | topic::VIEW;
+        }
+    }
+
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
@@ -671,11 +1090,95 @@ impl App {
         }
         self.cancel_ime();
         self.commit_field();
+        let was_folder = self.st.field == Some(Field::FolderName);
         self.st.field = f;
         if let Some(f) = f {
             self.st.drafts.entry(f).or_default();
         }
+        if was_folder || f == Some(Field::FolderName) {
+            self.dirty |= topic::VIEW;
+        }
+        if f == Some(Field::FolderName) {
+            self.show_folder_edit_anim();
+        } else if was_folder {
+            self.retract_folder_edit_anim();
+        }
         self.dirty |= topic::EDIT;
+    }
+
+    /// Keeps the system timer fine-grained while the rename controls move, so their
+    /// frames land evenly instead of on the coarse ~15.6 ms scheduler tick.
+    pub(crate) fn folder_edit_fast_timer(&mut self, on: bool) {
+        if self.folder_edit_fast == on {
+            return;
+        }
+        self.folder_edit_fast = on;
+        unsafe {
+            if on {
+                let _ = windows::Win32::Media::timeBeginPeriod(1);
+            } else {
+                let _ = windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+
+    fn schedule_folder_edit_frame(&mut self) {
+        self.folder_edit_fast_timer(true);
+        self.after(Tick::FolderEdit, 8);
+    }
+
+    /// The folder name's confirm/cancel controls slide out of the field and fade in.
+    pub(crate) fn show_folder_edit_anim(&mut self) {
+        let now = Instant::now();
+        let spring = self.motion.retreat();
+        self.st.folder_edit_anim.go(now, 1.0, spring);
+        if self.st.folder_edit_anim.settled(now) {
+            self.folder_edit_fast_timer(false);
+        } else {
+            self.schedule_folder_edit_frame();
+        }
+        self.dirty |= topic::VIEW;
+    }
+
+    /// The controls slide back into the field and fade out, also after the field lost focus.
+    pub(crate) fn retract_folder_edit_anim(&mut self) {
+        let now = Instant::now();
+        let spring = self.motion.retreat();
+        self.st.folder_edit_anim.go(now, 0.0, spring);
+        if self.st.folder_edit_anim.settled(now) {
+            self.cancel(Tick::FolderEdit);
+            self.folder_edit_fast_timer(false);
+        } else {
+            self.schedule_folder_edit_frame();
+        }
+        self.dirty |= topic::VIEW;
+    }
+
+    /// Forget the folder name controls at once (the folder or panel is going away).
+    pub(crate) fn clear_folder_edit_anim(&mut self) {
+        self.st.folder_edit_anim.set(0.0);
+        self.cancel(Tick::FolderEdit);
+        self.folder_edit_fast_timer(false);
+        self.dirty |= topic::VIEW;
+    }
+
+    /// Repaints the folder name's confirm/cancel buttons while they slide in or back.
+    pub(crate) fn folder_edit_tick(&mut self) {
+        let now = Instant::now();
+        let spring = self.motion.retreat();
+        let editing = self.st.field == Some(Field::FolderName);
+        let target = self.st.folder_edit_anim.target();
+        if editing && target < 0.5 {
+            self.st.folder_edit_anim.go(now, 1.0, spring);
+        } else if !editing && target > 0.5 {
+            self.st.folder_edit_anim.go(now, 0.0, spring);
+        }
+        self.dirty |= topic::VIEW;
+        if !self.st.folder_edit_anim.settled(now) {
+            self.schedule_folder_edit_frame();
+        } else {
+            self.folder_edit_fast_timer(false);
+        }
     }
     fn place_caret(&mut self, n: usize, slot: Slot, f: Field, x: f32, select: bool) {
         if self.composing() {
@@ -792,11 +1295,29 @@ impl App {
             return;
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
+        if let Grab::Tray(ctx) = &self.grab {
+            if k == VK_ESCAPE {
+                let (n, restore) = (ctx.n, ctx.restore);
+                win::capture(None);
+                self.grab = Grab::None;
+                self.cancel_tray_drag();
+                self.restore_tray_focus(n, restore);
+            }
+            return;
+        }
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
+        if matches!(self.grab, Grab::Start) {
+            if k == VK_ESCAPE {
+                win::capture(None);
+                self.grab = Grab::None;
+                self.cancel_start_drag();
+            }
+            return;
+        }
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
@@ -806,10 +1327,18 @@ impl App {
                         self.dirty |= topic::EDIT;
                         self.edited(f);
                     }
+                    Some(Field::FolderName) => {
+                        self.cancel_start_folder_edit();
+                        return;
+                    }
                     Some(Field::WifiPassword) => {
                         self.set_field(None);
                         self.forget_password();
                         self.dirty |= topic::VIEW;
+                    }
+                    _ if self.panel() == Some(&What::Start) && self.st.start_folder.is_some() => {
+                        self.open_start_folder(None);
+                        return;
                     }
                     _ => self.close(true),
                 }
@@ -968,7 +1497,9 @@ impl App {
         let Some((w, slot, p)) = self.focus else { return false };
         let Some(n) = self.index(w) else { return false };
         let Some((Act::Slide(s), v)) = self.screens[n].spot(slot, p).map(|(s, _)| (s.act.clone(), s.value)) else { return false };
-        self.slide_to(&s, (v + by).clamp(0.0, 1.0));
+        // A row count moves by whole rows, whatever the length of its range.
+        let step = if s == Slide::StartRows { by.signum() / (smooth_core::config::SearchCfg::START_ROWS_MAX - smooth_core::config::SearchCfg::START_ROWS_MIN) as f32 } else { by };
+        self.slide_to(&s, (v + step).clamp(0.0, 1.0));
         self.slide_end(&s);
         true
     }
@@ -1345,6 +1876,67 @@ mod tests {
         assert_eq!(answer(Some((&home, 1)), &start, 2, true), Answer::Move);
         assert_eq!(answer(Some((&start, 1)), &clips, 1, false), Answer::Open);
         assert_eq!(answer(Some((&clips, 1)), &clips, 2, false), Answer::Move);
+    }
+
+    #[test]
+    fn tray_reorder_spans_rows_and_keeps_absent_icons_in_place() {
+        let order: Vec<String> = ["a", "missing", "b", "c", "d", "e", "f", "g", "h", "i", "j"].into_iter().map(String::from).collect();
+        let visible = |o: &[String]| o.iter().filter(|k| *k != "missing").cloned().collect::<Vec<_>>();
+        let keys = visible(&order);
+        assert_eq!(tray_order_with_gap(&order, &keys, "a", 0), None, "its own gap does nothing");
+        assert_eq!(tray_order_with_gap(&order, &keys, "a", 1), None, "its own right gap does nothing");
+        // Moving the first icon past the fifth visible slot: the absent icon stays at index 1.
+        let got = tray_order_with_gap(&order, &keys, "a", 5).unwrap();
+        assert_eq!(got, ["b", "missing", "c", "d", "e", "a", "f", "g", "h", "i", "j"]);
+        // From the first row to the second row's end.
+        let keys = visible(&got);
+        let got = tray_order_with_gap(&got, &keys, "a", keys.len()).unwrap();
+        assert_eq!(got, ["b", "missing", "c", "d", "e", "f", "g", "h", "i", "j", "a"]);
+        // Back from the end of the second row to the front.
+        let keys = visible(&got);
+        let got = tray_order_with_gap(&got, &keys, "a", 0).unwrap();
+        assert_eq!(got, ["a", "missing", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
+    }
+
+    #[test]
+    fn tray_grid_gap_follows_rows_and_last_short_row() {
+        let slots: Vec<Rect> = (0..9).map(|i| rect(19.0 + (i % 8) as f32 * 44.0, 500.0 + (i / 8) as f32 * 42.0, 38.0, 38.0)).collect();
+        // Second row, right of its only icon: after everything, not back in the first row.
+        assert_eq!(tray_grid_gap(&slots, (300.0, 560.0)), 9);
+        // Second row, left of its only icon: starts the second row.
+        assert_eq!(tray_grid_gap(&slots, (5.0, 560.0)), 8);
+        // First row, between the second and third icons.
+        assert_eq!(tray_grid_gap(&slots, (90.0, 505.0)), 2);
+        // Far right of the first row: before the second row.
+        assert_eq!(tray_grid_gap(&slots, (900.0, 505.0)), 8);
+        // Far left of the first row: before everything.
+        assert_eq!(tray_grid_gap(&slots, (-20.0, 505.0)), 0);
+    }
+
+    #[test]
+    fn tray_fade_out_keeps_its_target_until_gone() {
+        let now = Instant::now();
+        let spring = Some(smooth_motion::Spring::new(22.0, 1.0));
+        let slot = rect(10.0, 10.0, 38.0, 38.0);
+        let key = "icon".to_string();
+        let mut map = HashMap::new();
+        let target = [(key.clone(), slot)];
+        // Born and settled in place.
+        assert!(sync_tray_map(&mut map, &target, None, now, spring));
+        let settled = now + Duration::from_millis(500);
+        assert!(!sync_tray_map(&mut map, &target, None, settled, spring));
+        // Removed: the fade starts around the centre with a smaller size...
+        let leave = settled + Duration::from_millis(100);
+        assert!(sync_tray_map(&mut map, &[], None, leave, spring));
+        let small_x = map[&key].x.target();
+        assert!(small_x > slot.x + 1.0, "the leaving target is inset from the slot");
+        // ...and later frames keep that same target instead of shrinking it again.
+        let next = leave + Duration::from_millis(16);
+        assert!(sync_tray_map(&mut map, &[], None, next, spring));
+        assert_eq!(map[&key].x.target(), small_x);
+        let gone = next + Duration::from_secs(2);
+        assert!(!sync_tray_map(&mut map, &[], None, gone, spring));
+        assert!(!map.contains_key(&key), "a settled fade is removed");
     }
 
     #[test]

@@ -70,6 +70,10 @@ impl Frame {
             self.shape.SetFillBrush(&b)
         }
     }
+    /// The outer size of the frame, when the area it is drawn on changes.
+    pub fn resize(&self, w: f32, h: f32) -> Result<()> {
+        self.visual.SetSize(v2(w, h))
+    }
     pub fn at(&self) -> Option<Rect> {
         self.at.get()
     }

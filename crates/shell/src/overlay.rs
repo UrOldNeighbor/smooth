@@ -350,6 +350,18 @@ impl Overlay {
         let first = self.bar.is_empty();
         let unseen = std::mem::take(&mut self.unseen);
 
+        // Every carrier in `bars` belongs to a surface in `bar`. If an earlier refresh
+        // failed halfway, remove the visual of any island whose surface is gone so it
+        // cannot stay on screen as a stale layer.
+        let live: Vec<Island> = self.bar.iter().map(|b| b.0).collect();
+        self.carriers.retain(|(i, c)| {
+            let keep = live.contains(i);
+            if !keep {
+                let _ = self.bars.Children().and_then(|k| k.Remove(&c.visual));
+            }
+            keep
+        });
+
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
@@ -646,6 +658,23 @@ impl Overlay {
         }
         for s in [&mut self.tip, &mut self.cargo].into_iter().flatten() {
             s.swapped = false;
+        }
+        out
+    }
+    /// Whether any Start surface is running a local folder motion.
+    pub fn start_motion_active(&self) -> bool {
+        self.bar.iter().any(|b| b.1.start_motion_active())
+            || [self.pop.as_ref(), self.sheet.as_ref(), self.menu.as_ref()].into_iter().flatten().any(|s| s.start_motion_active())
+    }
+
+    /// Whether a settled folder motion wants one steady repaint.
+    pub fn take_paint_request(&mut self) -> bool {
+        let mut out = false;
+        for (_, s) in &mut self.bar {
+            out |= s.take_paint_request();
+        }
+        for s in [self.pop.as_mut(), self.sheet.as_mut(), self.menu.as_mut()].into_iter().flatten() {
+            out |= s.take_paint_request();
         }
         out
     }

@@ -28,6 +28,8 @@ pub enum Msg {
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
+    /// Windows' Night Light state may have changed; read it again.
+    NightLight,
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
@@ -199,6 +201,12 @@ pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
     pub top: Option<bool>,
+}
+
+/// Let the interface know when Night Light changes in Windows or from here.
+pub fn night_light(link: &Link) {
+    let post = link.post(|()| Msg::NightLight);
+    os::nightlight::watch(move || post(()));
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.

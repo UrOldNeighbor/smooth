@@ -116,6 +116,12 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
         copy_out(&f, &fr.cast()?, max)
     }
 }
+/// The current Windows user's account picture, scaled so its longer side is at most `max`.
+pub fn user_avatar(max: u32) -> Option<Pixels> {
+    let path = crate::util::user_picture_path()?;
+    load(&path, max).ok()
+}
+
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
     unsafe {
         let f = wic()?;
@@ -167,7 +173,8 @@ pub fn from_hbitmap(b: HBITMAP) -> Option<Pixels> {
         (n != 0).then_some(Pixels { w: w as u32, h: h as u32, bgra })
     }
 }
-fn premultiply(p: &mut Pixels) {
+/// Straight-alpha BGRA (as GDI and the shell hand bitmaps over) to premultiplied BGRA.
+pub fn premultiply(p: &mut Pixels) {
     for q in p.bgra.as_chunks_mut::<4>().0 {
         let a = q[3] as u32;
         for c in &mut q[..3] {
@@ -244,6 +251,13 @@ mod tests {
         let t = trim(p);
         assert_eq!((t.w, t.h), (16, 16));
         assert_eq!(t.bgra.as_chunks::<4>().0.iter().filter(|q| q[3] == 255).count(), 8 * 16);
+    }
+    #[test]
+    fn premultiply_weights_colour_by_alpha() {
+        let mut p = Pixels { w: 2, h: 1, bgra: vec![255, 255, 255, 0, 200, 100, 50, 128] };
+        premultiply(&mut p);
+        assert_eq!(&p.bgra[..4], &[0, 0, 0, 0]);
+        assert_eq!(&p.bgra[4..], &[100, 50, 25, 128]);
     }
     #[test]
     fn blur_keeps_brightness() {

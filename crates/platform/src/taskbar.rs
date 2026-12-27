@@ -138,8 +138,17 @@ pub fn hide() {
         RETURNED.store(false, SeqCst);
         // Out of sight first: that needs no answer.
         cover();
-        set_state(ABS_AUTOHIDE);
-        cover();
+        // Asking Explorer to auto-hide again raises its taskbar to the top for a moment,
+        // and icons added then go to the hidden bar instead of ours. Only do it on the
+        // first hide or when Explorer really is not auto-hiding yet.
+        let already_hiding = state.is_none() && explorer_bars().first().is_some_and(|h| {
+            let mut d = data(*h);
+            (unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) } as u32 & ABS_AUTOHIDE) != 0
+        });
+        if !already_hiding {
+            set_state(ABS_AUTOHIDE);
+            cover();
+        }
     });
 }
 /// Hide what Explorer has shown again.
@@ -153,6 +162,9 @@ pub fn cover() {
                 // Not waiting: if Explorer hangs, the bar must not hang with it.
                 let _ = ShowWindowAsync(h, SW_HIDE);
             }
+            // A hidden topmost taskbar still competes for Shell_TrayWnd with our tray host:
+            // programs looking for the notification area can find Explorer's hidden bar.
+            let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 }
@@ -161,8 +173,16 @@ pub fn cover_again() {
     cover();
     ask(|| {
         if !RETURNED.load(SeqCst) && hidden() {
-            set_state(ABS_AUTOHIDE);
-            cover();
+            // Re-applying the state raises Explorer's taskbar for a moment even when it is
+            // already auto-hiding; only do that when it really needs it (after a restart).
+            let already = explorer_bars().first().is_some_and(|h| {
+                let mut d = data(*h);
+                (unsafe { SHAppBarMessage(ABM_GETSTATE, &mut d) } as u32 & ABS_AUTOHIDE) != 0
+            });
+            if !already {
+                set_state(ABS_AUTOHIDE);
+                cover();
+            }
         }
     });
 }
@@ -186,6 +206,7 @@ pub fn restore() {
         for h in &bars {
             unsafe {
                 let _ = ShowWindowAsync(*h, SW_SHOWNA);
+                let _ = SetWindowPos(*h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
     };

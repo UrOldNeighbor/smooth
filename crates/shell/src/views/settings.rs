@@ -308,6 +308,51 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            l.section(tr("Pinned"));
+            l.pick(
+                tr("Menu height"),
+                "",
+                picks!(cfg.search.start_height, search.start_height; tr("Auto") => StartHeight::Auto, tr("Fixed") => StartHeight::Fixed),
+            );
+            if cfg.search.start_height == StartHeight::Fixed {
+                if let Some(q) = l.row(tr("Visible rows"), tr("Pinned rows kept in view"), 250.0) {
+                    let rows = cfg.search.start_rows.clamp(SearchCfg::START_ROWS_MIN, SearchCfg::START_ROWS_MAX);
+                    let range = (SearchCfg::START_ROWS_MAX - SearchCfg::START_ROWS_MIN) as f32;
+                    let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                    l.ui.slider(slider, (rows - SearchCfg::START_ROWS_MIN) as f32 / range, None, tr("Visible rows"), Slide::StartRows);
+                    let color = l.ui.c.text;
+                    l.ui.right(&format!("{rows} / {}", SearchCfg::START_ROWS_MAX), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+                }
+            }
+            if let Some(plan) = &st.start_import {
+                l.note(&crate::start_import::plan_summary(plan));
+                l.button(
+                    tr("Replace current pinned items"),
+                    tr("Only the imported apps and folders"),
+                    tr("Replace"),
+                    Act::ApplyStartImport(StartImportMode::Replace),
+                );
+                l.button(
+                    tr("Merge with current pinned items"),
+                    tr("Keep the current ones and add imported apps and folders without duplicates"),
+                    tr("Merge"),
+                    Act::ApplyStartImport(StartImportMode::Merge),
+                );
+                l.button(tr("Cancel"), "", tr("Cancel"), Act::CancelStartImport);
+            } else {
+                l.button(
+                    tr("Pinned apps and folders"),
+                    tr("From the standard Windows Start menu"),
+                    tr("Import from Windows Start menu"),
+                    Act::StartImport,
+                );
+                if st.start_import_undo {
+                    l.button(tr("Undo import"), tr("Restore the pinned items from before the import"), tr("Undo import"), Act::UndoStartImport);
+                }
+            }
+            if let Some(status) = &st.start_import_status {
+                l.note(status);
+            }
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }

@@ -5,13 +5,14 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::{normalize_start_items, start_remove_app, StartItem};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, media, net, nightlight, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -80,13 +81,22 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
+                let mut items = crate::views::start::items(&self.st);
+                start_remove_app(&mut items, &id);
                 if on {
-                    v.push(id);
+                    items.push(StartItem::App(id));
                 }
-                self.set(|c| c.bar.start_pins = Some(v));
+                normalize_start_items(&mut items);
+                self.set(|c| c.bar.start_pins = Some(items));
             }
+            Act::StartFolder(id) => self.open_start_folder(id),
+            Act::StartImport => self.prompt_start_import(),
+            Act::ApplyStartImport(mode) => self.apply_start_import(mode),
+            Act::CancelStartImport => {
+                self.reset_start_import_prompt();
+                self.dirty |= topic::VIEW;
+            }
+            Act::UndoStartImport => self.undo_start_import(),
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -252,6 +262,18 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
+            Act::ApplyFolderName => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.commit_field();
+                    self.set_field(None);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::CancelFolderName => {
+                if self.st.field == Some(Field::FolderName) {
+                    self.cancel_start_folder_edit();
+                }
+            }
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
                     self.act(h.act, at);
@@ -283,6 +305,17 @@ impl App {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
                 self.dirty |= topic::NET;
+            }
+            Act::NightLight => {
+                match nightlight::toggle() {
+                    Ok(on) => self.st.night_light = Some(on),
+                    Err(e) => {
+                        // Show only what Windows actually reports, never the attempted state.
+                        self.st.night_light = nightlight::active();
+                        self.say(tr("That did not work"), &format!("{}: {e}", tr("Night light")));
+                    }
+                }
+                self.dirty |= topic::VIEW;
             }
             Act::Connect(ssid, ask) => {
                 if ask {
@@ -608,6 +641,10 @@ impl App {
                 }
             }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::FolderName => {
+                self.commit_field();
+                self.set_field(None);
+            }
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -622,6 +659,7 @@ impl App {
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
             }
+            Field::FolderName => self.rename_start_folder(&t),
             _ => {}
         }
     }

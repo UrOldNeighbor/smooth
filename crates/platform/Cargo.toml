@@ -9,6 +9,10 @@ license.workspace = true
 
 [dependencies]
 smooth-core.workspace = true
+aes.workspace = true
+serde_json.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+win-nightlight-lib.workspace = true
+win-nightlight-watch.workspace = true

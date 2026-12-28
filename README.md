@@ -1,216 +1,77 @@
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+# Smooth 0.6.0 · custom v29
 
-![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
+An unofficial Windows desktop experiment based on [Smooth](https://github.com/fursonek/smooth). I developed this version with DeepSeek through OpenCode. Codex reviewed the changes, checked builds and helped prepare smaller branches. See the [original README](README.upstream.md) and [contribution guide](CONTRIBUTING.md).
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
-written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
+[Original v29 source](https://github.com/UrOldNeighbor/smooth/tree/3e5b6c2a8cfd1c26be93614b04a14668e25d9585) · [Review branches](#review-branches)
 
-> **State: 0.6, early.** It runs, and it is careful with your taskbar, but it is young, so expect
-> rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
+## What changes in v29
 
-<p align="center"><a href="https://discord.gg/ypYdthMUR6"><img src="docs/images/discord.webp" width="100%" alt="Join us on Discord: get help, show your desktop, talk to the people who build it"></a></p>
+| Area | Difference from upstream 0.6.0 | Related work |
+|---|---|---|
+| M1 [Start height](crates/shell/src/views/start.rs) | Size Start automatically or reserve 1–10 pinned rows. Recent and All apps share the scrolling area. | [#1068](https://github.com/fursonek/smooth/pull/1068) [#874](https://github.com/fursonek/smooth/issues/874) |
+| M2 [Folder storage](crates/core/src/config.rs) | Store named folders and their ordered app IDs alongside individual pins. | [#443](https://github.com/fursonek/smooth/pull/443) [#1150](https://github.com/fursonek/smooth/pull/1150) |
+| M3 [Drag and drop](crates/shell/src/start_drag.rs) | Move pins, drop one app onto another to create a folder and move apps between groups. | [#443](https://github.com/fursonek/smooth/pull/443) |
+| M4 [Folder transitions](crates/shell/src/folder_motion.rs) | Animate opening and closing, dim and blur background items and guard background clicks during the transition. | [#443](https://github.com/fursonek/smooth/pull/443) |
+| M5 [Folder previews](crates/shell/src/views/start.rs) | Show up to nine miniature icons and animate preview changes. | [#443](https://github.com/fursonek/smooth/pull/443) |
+| M6 [Folder names](crates/shell/src/input.rs) | Edit the folder title in place. | [#1150](https://github.com/fursonek/smooth/pull/1150) |
+| M7 [Windows import](crates/shell/src/start_import.rs) | Read Windows Start pins and folders on demand, merge or replace them in Smooth and undo an import. | [#1188](https://github.com/fursonek/smooth/pull/1188) [#936](https://github.com/fursonek/smooth/pull/936) |
+| M8 [Tray layout](crates/shell/src/views/bar.rs) | Separate pinned and background entries, order them independently and place pins between weather and network controls. | [#1031](https://github.com/fursonek/smooth/pull/1031) [#1107](https://github.com/fursonek/smooth/pull/1107) [#1006](https://github.com/fursonek/smooth/issues/1006) |
+| M9 [Tray startup](crates/platform/src/tray.rs) | Repeat registration at startup and change how Smooth handles the [Explorer taskbar](crates/platform/src/taskbar.rs). | [#1194](https://github.com/fursonek/smooth/pull/1194) [#676](https://github.com/fursonek/smooth/issues/676) |
+| M10 [Night light](crates/platform/src/nightlight.rs) | Toggle the filter from Quick settings and watch for external changes. | [#680](https://github.com/fursonek/smooth/pull/680) [#411](https://github.com/fursonek/smooth/issues/411) |
+| M11 [Account picture](crates/platform/src/image.rs) | Load the Windows account image with an initial as fallback. | [#1068](https://github.com/fursonek/smooth/pull/1068) [#766](https://github.com/fursonek/smooth/pull/766) |
+| M12 [Icon edges](crates/platform/src/apps.rs) | Change shell bitmap alpha handling and icon extraction fallbacks for EXE, DLL and ICO sources. | [#987](https://github.com/fursonek/smooth/issues/987) |
+| M13 [Glass shadows](crates/compose/src/glass.rs) | Reduce contact intensity and vertical offset and use a quadratic falloff. | [#958](https://github.com/fursonek/smooth/pull/958) |
+| M14 [Language](crates/core/src/lang/ru.txt) | Add Russian strings for new controls and adjust wording. Other locales still need native review. | [#144](https://github.com/fursonek/smooth/issues/144) |
+| M15 [Supporting changes](crates/shell/src/state.rs) | Carry new settings, migrations, transient interaction state and platform dependencies. See the [workspace manifest](Cargo.toml). | [#936](https://github.com/fursonek/smooth/pull/936) |
 
-## What it does
+## Layout examples
 
-**The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
-activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
-previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
-screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
-while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
-sides.
+These are offline renders from Smooth's `--render` mode with sample data. A temporary fixture set the row count and folder contents and disabled account photo loading. They illustrate layouts only. They cannot demonstrate motion, live input or Explorer integration.
 
-Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
-player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
-to hide these controls.
-
-**It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
-light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
-three speeds.
-
-**The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
-
-- player with seeking, timer and focus mode;
-- stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
-- to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
-
-**What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
-Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
-
-**A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
-closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.
-
-![The clipboard list and a screenshot in the pill](docs/images/clipboard.jpg)
-
-**Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
-of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
-its file is, or uninstalls it.
-
-**Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
-
-**AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,
-quiet until little is left. A click shows how much of every limit is left, when it starts over, and whether it will last at
-this pace. The numbers come from what other programs keep on your computer: [T3 Code](https://github.com/pingdotgg/t3code)
-(every account you use in it), the Claude app, Claude Code, Codex, or [any file or address of your own](#limits-from-anywhere).
-
-**Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
-permission, and a click opens that thread. Off until you switch it on under *Notifications*.
-
-**Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
-mode, colour picker, night light, and the icons other programs keep in the notification area.
-
-![Light theme: weather, home panel and Start](docs/images/light.jpg)
-
-Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
-and no movement when Windows is told to show no animations.
-
-**Languages:** English, Čeština, Deutsch, Español, Français, Italiano, Magyar, Polski, Português, Tiếng Việt, Türkçe, Русский, 日本語,
-简体中文, 繁體中文 and 한국어. Smooth follows the display language of Windows, or the one you choose under *Settings → General*. A better word
-or another language is [a small change](CONTRIBUTING.md#languages).
-
-| Keys | |
+| One row | Six rows |
 |---|---|
-| <kbd>Win</kbd> or <kbd>Ctrl</kbd>+<kbd>Esc</kbd> | Start and search |
-| <kbd>Win</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | that app on the bar; with <kbd>Shift</kbd> a new window |
-| <kbd>Win</kbd>+<kbd>A</kbd> | quick settings |
-| <kbd>Win</kbd>+<kbd>N</kbd> | notifications in the home panel |
-| <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>V</kbd> | volume of each app, and where the sound goes |
-| <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
-| <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
-| <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
-| middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
-| drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
-| right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
+| ![One row](docs/v29/one.png) | ![Six rows of available space](docs/v29/six.png) |
 
-Each of these can be handed back to Windows in the settings.
+| Folder preview with six apps | Settings for fixed height and import |
+|---|---|
+| ![Tools folder](docs/v29/folder.png) | ![Start and search controls](docs/v29/rows.png) |
 
-Turn on *Settings → Bar → Floating panels* to open Start, search, quick settings and other panels above the bar without moving its icons.
-If the bar is at the top, panels open below it. Turn the switch off to let the islands expand again.
+![Two pinned tray icons between weather and network](docs/v29/tray.png)
 
-To show the bar on the main monitor alone, turn off *Settings → Bar → On every screen*. With a bar on every screen, *Open apps* below it chooses
-whether each shows all open apps or only those with a window on that screen.
+## Review branches
 
-Turn on *Settings → Bar → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.
-Click it to show the desktop and click again to bring your windows back. Drag it along the bar to move it.
+Each change was checked on the exact base shown on 28 December 2026. PR-based branches include the respective contributor's history and depend on that work. They may conflict with each other. The full v29 implementation differs from these smaller experiments.
 
-To keep a notification-area icon on the bar, open quick settings and choose *Pin icons* beside *In the background*.
-You can also use *Settings → Bar → Tray icons*. Pinned icons appear together while their apps are running.
-Drag the group to move it. When space runs out, select the count to see the rest in quick settings.
+| Branch | Scope | Base | Base SHA | Change |
+|---|---|---|---|---|
+| [feature/folder-preview](https://github.com/UrOldNeighbor/smooth/tree/feature/folder-preview) | Preview grid only, on 0.5.0 | [#443](https://github.com/fursonek/smooth/pull/443) | [a5141804d704b34d8ac9929f8585ee466ef3feea](https://github.com/UrOldNeighbor/smooth/commit/a5141804d704b34d8ac9929f8585ee466ef3feea) | [0e3fd09a5c](https://github.com/UrOldNeighbor/smooth/commit/0e3fd09a5c24976a5d2a91d652286b700930e18b) |
+| [feature/shadow-softness](https://github.com/UrOldNeighbor/smooth/tree/feature/shadow-softness) | Opt-in falloff profile | [#958](https://github.com/fursonek/smooth/pull/958) | [941d742ed23a167e86f9aaf4841dda413e811ff7](https://github.com/UrOldNeighbor/smooth/commit/941d742ed23a167e86f9aaf4841dda413e811ff7) | [8f01dccd31](https://github.com/UrOldNeighbor/smooth/commit/8f01dccd31a8b7f1c98c2c42a11485e310d101e3) |
+| [feature/start-height](https://github.com/UrOldNeighbor/smooth/tree/feature/start-height) | Auto and fixed rows | main · 0.6.0 | [f8599a83c7216d11eca02cb884f4af203839281f](https://github.com/UrOldNeighbor/smooth/commit/f8599a83c7216d11eca02cb884f4af203839281f) | [132af26f8b](https://github.com/UrOldNeighbor/smooth/commit/132af26f8b12aa8eda10441445acbc240b0f1ff4) |
+| [feature/start-import-undo](https://github.com/UrOldNeighbor/smooth/tree/feature/start-import-undo) | One-time copy and guarded undo | [#936](https://github.com/fursonek/smooth/pull/936) | [7fe4c29d3699790c2aca28d86a6f26e7c83279fa](https://github.com/UrOldNeighbor/smooth/commit/7fe4c29d3699790c2aca28d86a6f26e7c83279fa) | [1ed07a9031](https://github.com/UrOldNeighbor/smooth/commit/1ed07a903188732306f4f8b771811618d42c9006) |
+| [feature/tray-background-order](https://github.com/UrOldNeighbor/smooth/tree/feature/tray-background-order) | Independent order in Quick settings | [#1031](https://github.com/fursonek/smooth/pull/1031) | [6261b61f72d4430fe026b295b4bb512c14ce6e4c](https://github.com/UrOldNeighbor/smooth/commit/6261b61f72d4430fe026b295b4bb512c14ce6e4c) | [6ef8505d68](https://github.com/UrOldNeighbor/smooth/commit/6ef8505d6803fab0e3001e1632a68d5e4ad8fbc5) |
+| [feature/tray-status-island](https://github.com/UrOldNeighbor/smooth/tree/feature/tray-status-island) | Optional placement, separate by default | main · 0.6.0 | [f8599a83c7216d11eca02cb884f4af203839281f](https://github.com/UrOldNeighbor/smooth/commit/f8599a83c7216d11eca02cb884f4af203839281f) | [be92ddaf2d](https://github.com/UrOldNeighbor/smooth/commit/be92ddaf2db0be79ae51fe372505c69cf231bb92) |
+| [fix/icon-alpha](https://github.com/UrOldNeighbor/smooth/tree/fix/icon-alpha) | Experimental channel bounds only | main · 0.6.0 | [f8599a83c7216d11eca02cb884f4af203839281f](https://github.com/UrOldNeighbor/smooth/commit/f8599a83c7216d11eca02cb884f4af203839281f) | [abf6b6ccff](https://github.com/UrOldNeighbor/smooth/commit/abf6b6ccff302528b3529a9c5d6d823227d4af63) |
 
-## Your taskbar always comes back
+## Build and verification
 
-Replacing a part of the system is only acceptable if it can never leave you without one.
+Use Windows, Rust with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. The checks used Rust 1.100.0. From a fresh clone run
 
-- What the taskbar was like is written down **before** it is hidden.
-- A second, tiny process waits for the first. When Smooth quits, crashes or is killed, even together with its process tree, that one
-  puts the taskbar back. After a crash it also starts Smooth again, unless it had been running for less than a minute.
-- No system file is touched, nothing is injected into other programs, no administrator rights are needed.
-- If all else fails: `smooth --restore`.
-
-## Getting it
-
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
-
-```
-smooth.exe --try        beside the Windows taskbar, no keys taken
-smooth.exe              the real thing
-smooth.exe --install    copies it to your programs, with a shortcut
+```powershell
+git switch custom-v29
+cargo test --workspace --locked
+cargo build --profile fast --locked -p smooth-shell
 ```
 
-The file is not signed, so Windows may warn about it the first time. To build it yourself, get [Rust](https://rustup.rs) and the
-Visual Studio C++ build tools, and run `cargo build --release`; the program is then in `target\release`.
+The executable is `target/fast/smooth.exe`. For a release build use `cargo build --release --locked -p smooth-shell`. Upstream downloads and update links refer to official Smooth. This fork distributes source only.
 
-`--quit` ends it, and `--uninstall` (or *Installed apps* in Windows) removes it, with everything it added elsewhere. Settings, to-dos and the rest live in
-`%LOCALAPPDATA%\Smooth`; `config.toml` can be edited by hand. They are only deleted if you say so.
-
-Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
-
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
-
-## What it costs
-
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
-
-| | |
-|---|---|
-| Program file | 4.2 MB, nothing beside it |
-| From starting it to seeing the bar | 120–150 ms |
-| Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
-| Private memory, three screens | 37 MB |
-| Processor while nothing is touched | 0.4–0.9 % of one core (of sixteen), with the memory, processor and disk islands on |
-| The guard process | under 1 MB |
-
-The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
-time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
-
-## Privacy
-
-There is no telemetry and no account. One thing is on from the start, and can be switched off under *Settings → About*: a few times a
-day Smooth asks GitHub whether there is a new version. GitHub sees what it sees of every visitor, an address and the name of the program. Everything
-else talks to the network only once you switch it on:
-
-| | |
-|---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
-| Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
-| GitHub activity | your public contributions page, once you enter a user name |
-| Calendars | the `.ics` addresses you add |
-| AI plan limits | the `https://` addresses you add, if any |
-
-Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you
-pin one. The clipboard list, pictures included, is a folder on your computer and nothing else. It can be switched off, and
-leaves out what password managers mark as private. AI plan limits come from files T3 Code, the Claude app and Codex keep on
-your computer and from the status line of Claude Code, which you can connect and disconnect in the settings; Smooth never
-signs in anywhere for them. The pictures of people in notifications come from the list of notifications Windows keeps, which
-is only read while the home panel, the pill or login codes need it.
-
-## Limits from anywhere
-
-*Settings → AI limits → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this
-can put a limit on the bar:
-
-```json
-{
-  "name": "Budget",
-  "windows": [{ "label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200 }]
-}
-```
-
-`used` is a percentage unless there is an `of`. `resets_at` is a date or Unix seconds, `minutes` is how long the limit runs; both
-may be left out. For several accounts, give a list of these, or `{"accounts": [...]}`. The file is read again every few minutes.
+* Full v29 passed the fast build and workspace tests (311 passed, 3 ignored). Formatting checks reported differences. Clippy stopped on two public raw-pointer diagnostics in smooth-compose. The archived implementation is preserved as written.
+* All seven smaller changes passed clean-base patch application, formatting, workspace Clippy, workspace tests and release builds in the earlier Windows checks. Those results apply to the individual commits.
+* Live desktop behavior still needs review. Use a disposable Windows profile or VM with no other Smooth instance for `--try`. Running a shell can affect Explorer and taskbar visibility.
 
 ## Known limits
 
-- Virtual desktops and Win+Tab stay with Windows.
-- Night light and casting have no public interface, so those tiles open the page Windows has for them.
-- While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
-  Alt+Tab behave as usual there.
-- Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
-  battery, laptop brightness, joining a Wi-Fi network.
-- Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
-
-## The code
-
-| | |
-|---|---|
-| [`crates/motion`](crates/motion) | springs that can be interrupted at any moment |
-| [`crates/shapes`](crates/shapes) | colours, palettes from a wallpaper, rectangles |
-| [`crates/compose`](crates/compose) | glass, shadows, text and springs on the Windows compositor |
-| [`crates/core`](crates/core) | everything decided without asking Windows; fully unit-tested |
-| [`crates/platform`](crates/platform) | windows, sound, media, notifications, network, taskbar |
-| [`crates/shell`](crates/shell) | the program |
-
-[docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
-The film and the banner above are code too: see [`film`](film).
-
-## Licence
-
-The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
-MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
-
-Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.
+* Test scrolling, drag cancellation, focus, long translations and different display scales before relying on these changes. Motion and idle power have not been benchmarked.
+* Windows Start data and Night light state can change across OS builds. Import can skip unavailable apps and local backups can retain personal settings. Test with disposable pins. The watcher adds a worker and retry logic.
+* Repeated tray registration can disturb existing icons. Check multiple icons per app, startup order and Explorer restarts. The combined layout in v29 is fixed.
+* Applying alpha twice can darken edges. Fallback icon indices can select the wrong image. The smaller experiment only bounds invalid channels. The packaged-app background in [#987](https://github.com/fursonek/smooth/issues/987) is a separate issue.
+* The original license files and crate licenses apply. See [workspace metadata](Cargo.toml) and the [upstream licensing notes](README.upstream.md).
